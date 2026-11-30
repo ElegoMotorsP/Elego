@@ -157,6 +157,30 @@ class StockPicking(models.Model):
             self.move_ids._ego_link_to_source_po()
         return res
 
+    # --- CKD part merge: filter the Operations list itself, not with CSS ---
+    #
+    # A part shared by several CKD kits keeps one stock.move per kit (needed
+    # for kit costing and each PO line's own Received), but the Operations
+    # tab must show only ONE row for it (StockMove._compute_ckd_merge_display
+    # picks the representative and marks every other sibling, plus any
+    # cancelled CKD-kit component move, with x_ckd_merge_exclude). A view
+    # domain cannot filter rows already loaded into an x2many, and decorating
+    # a row with CSS only hides it on screen — Odoo's list pager still counts
+    # it, so a receipt with many shared parts showed blank pages past the
+    # point where a page was mostly hidden duplicates. Overriding the compute
+    # behind move_ids_without_package itself removes those rows from the
+    # recordset the Operations tab (and its pager) ever sees, while move_ids
+    # keeps every real move untouched for validation, QC, kit costing and
+    # backorders. A no-op for every transfer without a CKD kit, and for the
+    # battery/charger lines of a CKD receipt (never flagged).
+    def _compute_move_without_package(self):
+        super()._compute_move_without_package()
+        for picking in self:
+            moves = picking.move_ids_without_package
+            excluded = moves.filtered('x_ckd_merge_exclude')
+            if excluded:
+                picking.move_ids_without_package = moves - excluded
+
     # --- GRN header carry-forward onto the QC backorder ---
     # The PO, vendor invoice no./date (copy=False) and the Studio "Vehicle No"
     # captured on the GRN were left blank on the backorder Odoo creates for

@@ -149,29 +149,41 @@ class StockMove(models.Model):
     # figures and its own bom_line_id for kit costing (see
     # _ego_link_kit_component above) — but the Operations tab shows ONE row
     # for the part: the FIRST kit's move (by the kit's own line order on the
-    # PO) stays visible, its Received/QC Passed cells repurposed to mean the
-    # combined total, and every other sibling move is hidden (not removed —
-    # still there, still counted individually, just not a separate row to
-    # scroll past). Products that are individually lot/serial-tracked are
-    # never merged: each physical unit still needs its own row to take a
-    # serial number.
+    # PO) stays visible, its Demand/Received/QC/Quantity cells repurposed to
+    # mean the combined total, and every other sibling move — plus any
+    # cancelled CKD-kit component move — is excluded from the list entirely
+    # (StockPicking._compute_move_without_package), not merely hidden by
+    # CSS: still there, still counted individually, just never its own row
+    # to scroll past or inflate the pager with. Products that are
+    # individually lot/serial-tracked are never merged: each physical unit
+    # still needs its own row to take a serial number.
     # ------------------------------------------------------------------
+
+    def _ckd_is_ckd_kit_component(self):
+        """True when this move is a part of a CKD kit (as opposed to a plain
+        line, or a battery/charger line, which are never merged or
+        filtered)."""
+        self.ensure_one()
+        return bool(self.bom_line_id and self.bom_line_id.bom_id.x_is_ckd_kit)
 
     def _ckd_merge_group(self):
         """This move's CKD-merge siblings on the same receipt, itself
-        included — every live move of the same product, on the same
-        picking, tied to a CKD kit's bom_line, for a product that isn't
-        individually lot/serial tracked. Empty when this move isn't part of
-        a mergeable CKD group at all (plain part, not a CKD kit, or a
-        serial/lot-tracked product)."""
+        included — every LIVE (non-cancelled) move of the same product, on
+        the same picking, tied to a CKD kit's bom_line, for a product that
+        isn't individually lot/serial tracked. Empty when this move isn't
+        part of a mergeable CKD group at all (plain part, not a CKD kit, a
+        serial/lot-tracked product, or itself cancelled — a cancelled move
+        is excluded outright, see _compute_ckd_merge_display, not grouped)."""
         self.ensure_one()
-        if not self.bom_line_id or not self.bom_line_id.bom_id.x_is_ckd_kit:
+        if self.state == 'cancel':
+            return self.browse()
+        if not self._ckd_is_ckd_kit_component():
             return self.browse()
         if self.product_id.tracking != 'none':
             return self.browse()
         return self.picking_id.move_ids.filtered(
             lambda m: m.state != 'cancel' and m.product_id == self.product_id
-            and m.bom_line_id and m.bom_line_id.bom_id.x_is_ckd_kit
+            and m._ckd_is_ckd_kit_component()
         )
 
     def _ckd_merge_representative(self):
@@ -191,6 +203,18 @@ class StockMove(models.Model):
         compute='_compute_ckd_merge_display', store=False,
         help='True for every move of a merged CKD part except the one '
              'representing the whole group on screen.')
+    x_ckd_merge_exclude = fields.Boolean(
+        compute='_compute_ckd_merge_display', store=True,
+        help='True when this move must not be its own row on a CKD GRN: '
+             'either it is a non-representative duplicate of a part merged '
+             'into another kit\'s row (same as x_ckd_merge_hidden), or it '
+             'is a cancelled CKD-kit component (a cancelled ordinary line — '
+             "battery, charger, a plain PO — is left exactly as Odoo shows "
+             'it elsewhere). Stored so StockPicking._compute_move_without_'
+             'package can filter the Operations list by it directly — a '
+             'view domain cannot filter rows already loaded into an x2many, '
+             'and CSS can hide a row on screen but cannot shrink the '
+             "list's pager count.")
     x_ckd_merge_used_in = fields.Char(
         string='Kit', compute='_compute_ckd_merge_display', store=False,
         help='Which kit(s) this part belongs to — every kit on the group '
@@ -201,19 +225,43 @@ class StockMove(models.Model):
         help='Combined demand across every kit sharing this part on the '
              'group row; this move\'s own demand everywhere else.')
 
-    @api.depends('product_id', 'picking_id', 'bom_line_id', 'state', 'product_uom_qty',
-                 'purchase_line_id', 'description_bom_line')
+    @api.depends(
+        'product_id', 'picking_id', 'bom_line_id', 'state', 'product_uom_qty',
+        'purchase_line_id', 'description_bom_line',
+        # Cross-record: a SIBLING move changing state/product/bom_line/PO
+        # line (cancelled, (re)linked to its kit line, merged by Odoo...)
+        # changes who this move's group even is, and who represents it —
+        # without these, a move's own cached hidden/exclude/Kit/Demand can
+        # go stale until something touches one of ITS OWN fields directly.
+        'picking_id.move_ids.state', 'picking_id.move_ids.product_id',
+        'picking_id.move_ids.bom_line_id', 'picking_id.move_ids.purchase_line_id',
+    )
     def _compute_ckd_merge_display(self):
         for move in self:
+            if move.state == 'cancel':
+                # A cancelled CKD-kit part never gets its own row — either a
+                # later GRN will receive the rest, or the kit's demand was
+                # simply reduced; either way nothing further is expected of
+                # THIS move. A cancelled ordinary line (battery, charger, a
+                # plain non-CKD PO) is unaffected — Odoo already shows those
+                # as it always has.
+                excluded = move._ckd_is_ckd_kit_component()
+                move.x_ckd_merge_hidden = excluded
+                move.x_ckd_merge_exclude = excluded
+                move.x_ckd_merge_used_in = move.description_bom_line or ''
+                move.x_ckd_merge_total_demand = move.product_uom_qty
+                continue
             group = move._ckd_merge_group()
             if len(group) <= 1:
                 move.x_ckd_merge_hidden = False
+                move.x_ckd_merge_exclude = False
                 move.x_ckd_merge_used_in = move.description_bom_line or ''
                 move.x_ckd_merge_total_demand = move.product_uom_qty
                 continue
             ordered = group.sorted(lambda m: (m.purchase_line_id.sequence or 0, m.purchase_line_id.id, m.id))
             rep = ordered[0]
             move.x_ckd_merge_hidden = move.id != rep.id
+            move.x_ckd_merge_exclude = move.id != rep.id
             if move.id == rep.id:
                 kits = []
                 for m in ordered:
@@ -238,18 +286,38 @@ class StockMove(models.Model):
         compute='_compute_ckd_merge_inputs', inverse='_inverse_ckd_merge_qc_passed',
         help='Same idea as Received above, for the quantity that passed QC '
              "— capped per kit at what that kit's own move actually received.")
+    x_ckd_merge_quantity = fields.Float(
+        string='Quantity', digits='Product Unit of Measure',
+        compute='_compute_ckd_merge_inputs', inverse='_inverse_ckd_merge_quantity',
+        help='The posted ("Done") quantity. On a part shared by several '
+             "kits, this is the combined total across every kit's own "
+             'move — Odoo\'s own "quantity" field only ever holds one '
+             "kit's own share.")
 
-    @api.depends('x_qty_received', 'x_qty_qc_passed', 'product_id', 'picking_id', 'bom_line_id',
-                 'picking_id.move_ids.x_qty_received', 'picking_id.move_ids.x_qty_qc_passed')
+    @api.depends(
+        'x_qty_received', 'x_qty_qc_passed', 'quantity', 'product_id', 'picking_id', 'bom_line_id',
+        'picking_id.move_ids.state', 'picking_id.move_ids.x_qty_received',
+        'picking_id.move_ids.x_qty_qc_passed', 'picking_id.move_ids.quantity',
+    )
     def _compute_ckd_merge_inputs(self):
         for move in self:
             group = move._ckd_merge_group()
             if len(group) <= 1 or move.id != move._ckd_merge_representative().id:
                 move.x_ckd_merge_received_input = move.x_qty_received
                 move.x_ckd_merge_qc_passed_input = move.x_qty_qc_passed
+                move.x_ckd_merge_quantity = move.quantity
             else:
                 move.x_ckd_merge_received_input = sum(group.mapped('x_qty_received'))
                 move.x_ckd_merge_qc_passed_input = sum(group.mapped('x_qty_qc_passed'))
+                move.x_ckd_merge_quantity = sum(group.mapped('quantity'))
+
+    def _inverse_ckd_merge_quantity(self):
+        for move in self:
+            group = move._ckd_merge_group()
+            if len(group) <= 1:
+                move.quantity = move.x_ckd_merge_quantity
+            else:
+                move._ckd_distribute(group, quantity=move.x_ckd_merge_quantity)
 
     def _inverse_ckd_merge_received(self):
         for move in self:
@@ -267,15 +335,16 @@ class StockMove(models.Model):
             else:
                 move._ckd_distribute(group, qc_passed=move.x_ckd_merge_qc_passed_input)
 
-    def _ckd_distribute(self, group, received=None, qc_passed=None):
-        """Spread a merged Received and/or QC Passed total across every move
-        in the group, in kit order (by the kit line's own sequence on the
-        PO): each kit's own demand is filled before the next kit gets
-        anything, so a shortfall lands on the LAST kit in line and an
-        over-receipt is absorbed there too. QC Passed is always capped per
-        move at that move's own Received — never more than what actually
-        arrived for that kit. Passing None for one of the two leaves it
-        untouched, so editing Received alone doesn't reset QC Passed."""
+    def _ckd_distribute(self, group, received=None, qc_passed=None, quantity=None):
+        """Spread a merged Received, QC Passed and/or Quantity (posted/done
+        qty) total across every move in the group, in kit order (by the
+        kit line's own sequence on the PO): each kit's own demand is filled
+        before the next kit gets anything, so a shortfall lands on the LAST
+        kit in line and an over-receipt is absorbed there too. QC Passed
+        and Quantity are always capped per move at that move's own
+        Received — never more than what actually arrived for that kit.
+        Passing None for any of the three leaves it untouched, so editing
+        one alone doesn't reset the others."""
         self.ensure_one()
         ordered = group.sorted(lambda m: (m.purchase_line_id.sequence or 0, m.purchase_line_id.id, m.id))
         last = ordered[-1]
@@ -292,6 +361,38 @@ class StockMove(models.Model):
                 share = min(move.x_qty_received, max(remaining, 0.0))
                 remaining -= share
                 move.x_qty_qc_passed = share
+        if quantity is not None:
+            remaining = quantity
+            for move in ordered:
+                share = min(move.x_qty_received, max(remaining, 0.0))
+                remaining -= share
+                move.quantity = share
+
+    def unlink(self):
+        """Deleting a merged CKD row must delete every kit's move for that
+        part together — never just the one kit whose move happens to be the
+        representative. Only a merge group's REPRESENTATIVE can ever be
+        targeted this way: the other kits' moves are excluded from the
+        Operations list (x_ckd_merge_exclude), so there is no row for a
+        user to delete them from in the first place.
+
+        Guarded against Odoo's own _merge_moves (identical-move merge on
+        Mark as Todo), which unlinks the superseded duplicate under the
+        'merge_extra' context and must never cascade here — that duplicate
+        is never the group's representative anyway (the kept, lower-id move
+        is), but the context check is kept as a second, explicit guard."""
+        if not self.env.context.get('merge_extra') and not self.env.context.get('ckd_merge_cascading'):
+            extra = self.browse()
+            for move in self:
+                if move.state == 'cancel':
+                    continue
+                group = move._ckd_merge_group()
+                if len(group) > 1 and move.id == move._ckd_merge_representative().id:
+                    extra |= group - move
+            extra -= self
+            if extra:
+                extra.with_context(ckd_merge_cascading=True).unlink()
+        return super().unlink()
 
     # Barcode wizard: show the scanned component serial next to the relevant BOM row
     x_component_serial = fields.Char(
