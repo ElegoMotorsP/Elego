@@ -167,19 +167,31 @@ class StockPicking(models.Model):
     # domain cannot filter rows already loaded into an x2many, and decorating
     # a row with CSS only hides it on screen — Odoo's list pager still counts
     # it, so a receipt with many shared parts showed blank pages past the
-    # point where a page was mostly hidden duplicates. Overriding the compute
-    # behind move_ids_without_package itself removes those rows from the
-    # recordset the Operations tab (and its pager) ever sees, while move_ids
-    # keeps every real move untouched for validation, QC, kit costing and
-    # backorders. A no-op for every transfer without a CKD kit, and for the
-    # battery/charger lines of a CKD receipt (never flagged).
-    def _compute_move_without_package(self):
-        super()._compute_move_without_package()
-        for picking in self:
-            moves = picking.move_ids_without_package
-            excluded = moves.filtered('x_ckd_merge_exclude')
-            if excluded:
-                picking.move_ids_without_package = moves - excluded
+    # point where a page was mostly hidden duplicates.
+    #
+    # move_ids_without_package itself is NOT a compute field (confirmed on
+    # the live instance: its `compute` is None) — it is a plain One2many on
+    # 'picking_id' with its own field-level domain (today:
+    # ['|', ('package_level_id', '=', False), ('picking_type_entire_packs',
+    # '=', False)]), which is what actually restricts which moves the
+    # Operations tab (and its pager) ever load — unlike a view-level domain
+    # attribute, a field's own Python domain genuinely filters the search
+    # Odoo runs for the relation. So the right override is re-declaring the
+    # field with that same domain ANDed with our own condition, not a
+    # compute method of that name (an earlier version of this fix tried
+    # that; it was silently never called, since nothing with that name
+    # exists on the base field, and the duplicate rows stayed visible even
+    # after the CSS hiding it was replacing was removed).
+    #
+    # move_ids keeps every real move untouched for validation, QC, kit
+    # costing and backorders. A no-op for every transfer without a CKD kit,
+    # and for the battery/charger lines of a CKD receipt (never flagged).
+    move_ids_without_package = fields.One2many(
+        'stock.move', 'picking_id', string="Stock moves not in package",
+        domain=['&',
+                '|', ('package_level_id', '=', False), ('picking_type_entire_packs', '=', False),
+                ('x_ckd_merge_exclude', '=', False)],
+    )
 
     # --- GRN header carry-forward onto the QC backorder ---
     # The PO, vendor invoice no./date (copy=False) and the Studio "Vehicle No"

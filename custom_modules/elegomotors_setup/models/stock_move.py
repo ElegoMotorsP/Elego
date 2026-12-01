@@ -152,9 +152,10 @@ class StockMove(models.Model):
     # PO) stays visible, its Demand/Received/QC/Quantity cells repurposed to
     # mean the combined total, and every other sibling move — plus any
     # cancelled CKD-kit component move — is excluded from the list entirely
-    # (StockPicking._compute_move_without_package), not merely hidden by
-    # CSS: still there, still counted individually, just never its own row
-    # to scroll past or inflate the pager with. Products that are
+    # (move_ids_without_package's own field-level domain, redefined in
+    # StockPicking), not merely hidden by CSS: still there, still counted
+    # individually, just never its own row to scroll past or inflate the
+    # pager with. Products that are
     # individually lot/serial-tracked are never merged: each physical unit
     # still needs its own row to take a serial number.
     # ------------------------------------------------------------------
@@ -210,11 +211,12 @@ class StockMove(models.Model):
              'into another kit\'s row (same as x_ckd_merge_hidden), or it '
              'is a cancelled CKD-kit component (a cancelled ordinary line — '
              "battery, charger, a plain PO — is left exactly as Odoo shows "
-             'it elsewhere). Stored so StockPicking._compute_move_without_'
-             'package can filter the Operations list by it directly — a '
-             'view domain cannot filter rows already loaded into an x2many, '
-             'and CSS can hide a row on screen but cannot shrink the '
-             "list's pager count.")
+             'it elsewhere). Stored (and therefore searchable) so it can be '
+             "added, ANDed, to move_ids_without_package's own field-level "
+             'domain (StockPicking) — that field actually restricts which '
+             'moves the Operations list and its pager ever load; a view-'
+             'level domain attribute in XML does not, and CSS can hide a '
+             "row on screen but cannot shrink the list's pager count.")
     x_ckd_merge_used_in = fields.Char(
         string='Kit', compute='_compute_ckd_merge_display', store=False,
         help='Which kit(s) this part belongs to — every kit on the group '
