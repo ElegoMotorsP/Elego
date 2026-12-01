@@ -177,9 +177,18 @@
 
             <!-- Issue 13: make the received/done Quantity field readonly for incoming
                  receipts — the QC-specific columns below (Received / QC Passed /
-                 QC Failed / Final Quantities) are the intended capture fields instead. -->
+                 QC Failed / Final Quantities) are the intended capture fields instead.
+                 Replaced by the CKD-merge-aware x_ckd_merge_quantity proxy below (same
+                 pattern as the Demand column further down): on an ordinary line it just
+                 mirrors "quantity"; on the one visible row of a part shared by several
+                 CKD kits it shows the combined total instead of just one kit's own
+                 share (bug: "Demand 2, Received 2, Quantity 1" on a shared part). -->
             <xpath expr="//field[@name='move_ids_without_package']//list//field[@name='quantity']" position="attributes">
-                <attribute name="readonly">parent.picking_type_code == 'incoming'</attribute>
+                <attribute name="column_invisible">1</attribute>
+            </xpath>
+            <xpath expr="//field[@name='move_ids_without_package']//list//field[@name='quantity']" position="after">
+                <field name="x_ckd_merge_quantity" string="Quantity" optional="show"
+                       readonly="parent.picking_type_code == 'incoming'"/>
             </xpath>
 
             <!-- PO Demand Quantity: show the combined demand across every CKD
@@ -330,26 +339,24 @@
          CKD part merge: a part common to several CKD kits on the same
          receipt (e.g. a Red kit and a Black kit both needing the front
          fender) collapses into ONE row here — the "Kit" column lists every
-         kit it belongs to, Demand/Received/QC Passed/QC Failed/Final above
-         show the combined total, and every OTHER kit's own move for that
-         part is hidden (not removed: still its own move underneath, still
-         counted individually — see StockMove._ckd_merge_group). Received and
-         QC Passed are entered ONCE on the visible row and distributed to
-         each kit's own move automatically, in the order the kits were
-         ordered in, so a shortfall or an over-receipt lands on the last kit
-         in line (StockMove._ckd_distribute).
+         kit it belongs to, Demand/Quantity/Received/QC Passed/QC Failed/
+         Final above show the combined total, and every OTHER kit's own
+         move for that part — plus any cancelled CKD-kit component move —
+         is left out of this list entirely (not removed from the database:
+         still its own move underneath, still counted individually — see
+         StockMove._ckd_merge_group / x_ckd_merge_exclude, filtered in
+         StockPicking._compute_move_without_package so the pager and page
+         count are correct too, not just the on-screen row). Received,
+         QC Passed and Quantity are entered ONCE on the visible row and
+         distributed to each kit's own move automatically, in the order the
+         kits were ordered in, so a shortfall or an over-receipt lands on
+         the last kit in line (StockMove._ckd_distribute).
          ================================================================ -->
     <record id="stock_picking_form_ckd_merge" model="ir.ui.view">
         <field name="name">stock.picking.form.ckd.merge</field>
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='move_ids_without_package']//list" position="attributes">
-                <attribute name="decoration-muted">x_ckd_merge_hidden</attribute>
-            </xpath>
-            <xpath expr="//field[@name='move_ids_without_package']//list//field[@name='product_id']" position="before">
-                <field name="x_ckd_merge_hidden" column_invisible="1"/>
-            </xpath>
             <xpath expr="//field[@name='move_ids_without_package']//list//field[@name='description_bom_line']" position="replace">
                 <field name="x_ckd_merge_used_in" string="Kit" optional="show"/>
             </xpath>
