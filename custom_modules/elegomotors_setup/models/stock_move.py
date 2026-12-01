@@ -240,6 +240,24 @@ class StockMove(models.Model):
     )
     def _compute_ckd_merge_display(self):
         for move in self:
+            if isinstance(move.id, models.NewId):
+                # Still being built by the GRN picker's onchange, before the
+                # receipt is even saved for the first time — never exclude
+                # it here. move_ids_without_package's own domain (see
+                # StockPicking) re-applies this same field even to the
+                # in-memory records an onchange is still assembling, and the
+                # web client only ever creates what is left in that field
+                # when the user saves: excluding kit B's share before it is
+                # ever persisted silently drops kit B's own stock.move for
+                # the shared part — it is never created at all, not merely
+                # hidden. Each kit's real move must exist first; only once
+                # the receipt is actually saved (real ids) does the display
+                # collapse duplicates down to one row.
+                move.x_ckd_merge_hidden = False
+                move.x_ckd_merge_exclude = False
+                move.x_ckd_merge_used_in = move.description_bom_line or ''
+                move.x_ckd_merge_total_demand = move.product_uom_qty
+                continue
             if move.state == 'cancel':
                 # A cancelled CKD-kit part never gets its own row — either a
                 # later GRN will receive the rest, or the kit's demand was

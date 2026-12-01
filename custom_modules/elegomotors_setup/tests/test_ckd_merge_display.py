@@ -11,9 +11,20 @@ Odoo's list widget and pager actually count — a receipt with many shared
 parts showed blank pages past the point where a page was mostly hidden
 duplicates (EGO/GRN/00251: 216 moves for 122 parts). This suite exercises
 the real fix: StockMove.x_ckd_merge_exclude (stored) flags every row that
-must not appear, and StockPicking._compute_move_without_package removes
-those rows from the Operations list's own recordset — so the pager, page
+must not appear, ANDed into move_ids_without_package's own field domain
+(the field that actually restricts what the Operations list and its pager
+ever load — a view-level domain attribute does not) — so the pager, page
 count and totals are all correct, not just the on-screen appearance.
+
+A move must only ever be excluded once it is a REAL, already-created
+stock.move: the GRN picker's "New Receipt" screen builds the records it
+is about to create from this exact same field, before the receipt is
+even saved (see _grn() below) — excluding a part's second kit there,
+before its own move exists at all, silently drops that kit's share
+rather than merely hiding it. _compute_ckd_merge_display skips any
+move whose id is still a NewId (not yet persisted) for exactly this
+reason; test_shared_part_with_tied_kit_quantities_still_creates_both_
+real_moves below is the regression this guards.
 
 Reuses TestCkdFlow's setUpClass (kit, chassis/motor/suspension, vendor) and
 helpers (_grn, _receive, _moves_of, _two_kits_sharing_the_chassis, ...)."""
@@ -37,6 +48,25 @@ class TestCkdMergeDisplay(TestCkdFlow):
         picking.action_confirm()  # "Mark as Todo"
         rows = picking.move_ids_without_package.filtered(lambda m: m.product_id == self.chassis)
         self.assertEqual(len(rows), 1, 'still one row after Mark as Todo')
+
+    def test_shared_part_with_tied_kit_quantities_still_creates_both_real_moves(self):
+        """Regression: when both kit lines order the SAME quantity (a tie
+        in the GRN picker's candidate-picking "room" calculation), the real
+        move for the second kit must still exist in the database — not be
+        silently dropped before it is ever created. The GRN picker builds
+        its create() vals straight from move_ids_without_package (see
+        _grn() above, which mirrors the real "New Receipt" screen), so if
+        that field's own filtering ran on the in-memory, not-yet-saved
+        onchange records, the non-representative kit's part would never be
+        created at all — merged into nothing, not merely hidden."""
+        kit_b, _lamp, po = self._two_kits_sharing_the_chassis(kits_a=1, kits_b=1)
+        picking = self._grn(po)
+        chassis_moves = self._moves_of(picking, self.chassis)
+        self.assertEqual(len(chassis_moves), 2, "both kits' own chassis move must be created, not just one")
+        self.assertEqual(set(chassis_moves.mapped('purchase_line_id.product_id')), {self.kit, kit_b})
+        rows = picking.move_ids_without_package.filtered(lambda m: m.product_id == self.chassis)
+        self.assertEqual(len(rows), 1, 'still one merged row for display')
+        self.assertAlmostEqual(rows.x_ckd_merge_total_demand, 2.0)
 
     def test_three_kits_sharing_a_part_is_still_one_row(self):
         lamp = self._part('ZZ Test Lamp')
