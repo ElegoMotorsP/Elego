@@ -175,7 +175,7 @@ class ElegomotorsBulkBarcodeWizard(models.TransientModel):
                 if not color:
                     for ptav in split_mo.product_id.product_template_attribute_value_ids:
                         if ptav.attribute_id.name == 'Color':
-                            color = ptav.product_attribute_value_id.name.lower()
+                            color = ptav.product_attribute_value_id.name
                             break
 
                 lot.write({

@@ -449,7 +449,7 @@ class AccountMove(models.Model):
 
         variant_parts = []
         if lot.x_color:
-            variant_parts.append(f'Color: {lot.x_color.capitalize()}')
+            variant_parts.append(f'Color: {lot.x_color.title()}')
         elif lot.product_id:
             for ptav in lot.product_id.product_template_attribute_value_ids:
                 if ptav.attribute_id.name == 'Color':

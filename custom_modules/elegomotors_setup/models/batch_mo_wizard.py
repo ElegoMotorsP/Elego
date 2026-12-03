@@ -60,7 +60,7 @@ class BatchMoWizard(models.TransientModel):
                 ('product_id', '=', False),
             ], limit=1)
 
-            color_name = line.color_value_id.name.lower() if line.color_value_id else ''
+            color_name = line.color_value_id.name if line.color_value_id else ''
             mo = self.env['mrp.production'].create({
                 'product_id': product.id,
                 'product_qty': line.qty,
