@@ -67,6 +67,7 @@ access_ckd_reconciliation_all,ckd.reconciliation.all,model_elegomotors_ckd_recon
 access_ckd_reconciliation_line_all,ckd.reconciliation.line.all,model_elegomotors_ckd_reconciliation_line,base.group_user,1,1,1,1
 access_ckd_kit_allocation_user,ckd.kit.allocation.user,model_elegomotors_ckd_kit_allocation,base.group_user,1,0,0,0
 access_ckd_kit_allocation_line_user,ckd.kit.allocation.line.user,model_elegomotors_ckd_kit_allocation_line,base.group_user,1,0,0,0
+access_ckd_threshold_wizard_all,ckd.threshold.wizard.all,model_elegomotors_ckd_threshold_wizard,base.group_user,1,1,1,1
 access_bill_of_entry_purchase_manager,bill.of.entry.purchase.manager,model_elegomotors_bill_of_entry,purchase.group_purchase_manager,1,1,1,1
 access_bill_of_entry_account,bill.of.entry.account,model_elegomotors_bill_of_entry,account.group_account_user,1,1,1,1
 access_bill_of_entry_admin,bill.of.entry.admin,model_elegomotors_bill_of_entry,base.group_erp_manager,1,1,1,1

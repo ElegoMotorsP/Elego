@@ -64,8 +64,9 @@ class MrpBomCkd(models.Model):
     x_ckd_can_edit_threshold = fields.Boolean(
         compute='_compute_x_ckd_can_edit_threshold',
         help='Visible to everyone; only true for holders of "Edit CKD Received '
-             'Threshold" — drives the Received Threshold (%) field\'s readonly '
-             'state on the form. The real enforcement is write().',
+             'Threshold" — drives whether the "Set Received Threshold" button '
+             'shows on the form. The real enforcement is on the button\'s own '
+             'action and on write().',
     )
 
     def _compute_x_ckd_can_edit_threshold(self):
@@ -140,6 +141,33 @@ class MrpBomCkd(models.Model):
         self.env.add_to_compute(Line._fields['qty_received'], lines)
         self.env.add_to_compute(self.env['purchase.order']._fields['x_trk_received_qty'], lines.order_id)
 
+    def action_open_ckd_threshold_wizard(self):
+        """Received Threshold (%) is edited through this wizard, not directly
+        on the BoM form — a user holding only "Edit CKD Received Threshold"
+        (e.g. Purchase, with no Manufacturing access at all) would otherwise
+        find every field on this form rendered read-only, since Odoo's form
+        view turns a whole record read-only once the acting user lacks plain
+        write access to mrp.bom, regardless of any field's own readonly
+        expression. The wizard's own action write()s with sudo() instead,
+        the same way action_approve_cost_share does."""
+        self.ensure_one()
+        if not self._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        wizard = self.env['elegomotors.ckd.threshold.wizard'].create({
+            'bom_id': self.id,
+            'threshold': self.x_ckd_received_threshold,
+        })
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Set Received Threshold — %s', self.product_tmpl_id.display_name),
+            'res_model': 'elegomotors.ckd.threshold.wizard',
+            'res_id': wizard.id,
+            'view_mode': 'form',
+            'target': 'new',
+        }
+
     def action_approve_cost_share(self):
         if not self._ckd_user_can_approve():
             raise AccessError(_('Only a Purchase Manager or an Administrator can approve a cost allocation.'))
@@ -200,6 +228,28 @@ class MrpBomCkd(models.Model):
                 'It must be approved again before the kit can go on a new PO. '
                 'Purchase Orders already confirmed keep the allocation they were frozen with.',
                 v=bom.x_cost_share_version, why=reason))
+
+
+class CkdThresholdWizard(models.TransientModel):
+    """Set a kit's Received Threshold (%) — a dedicated wizard instead of
+    editing the field on the BoM form directly, so a Purchase-only holder of
+    "Edit CKD Received Threshold" (no Manufacturing access) isn't blocked by
+    mrp.bom's own form-wide readonly fallback for users without plain write
+    access to the model."""
+    _name = 'elegomotors.ckd.threshold.wizard'
+    _description = 'Set CKD Kit Received Threshold'
+
+    bom_id = fields.Many2one('mrp.bom', required=True, readonly=True)
+    threshold = fields.Float(string='Received Threshold (%)', required=True, digits=(5, 2))
+
+    def action_confirm(self):
+        self.ensure_one()
+        if not self.bom_id._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        self.bom_id.sudo().write({'x_ckd_received_threshold': self.threshold})
+        return {'type': 'ir.actions.act_window_close'}
 
 
 class ProductTemplateCkd(models.Model):
