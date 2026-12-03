@@ -206,6 +206,32 @@ class PurchaseOrderTracking(models.Model):
             row[5] = row[5] or is_qc
         return per_kit, acc
 
+    def _trk_kit_received_threshold_met(self, line, kit_bom, per_kit, acc, kits_ordered):
+        """True once this kit's parts, weighted by each part's Cost Share (%),
+        average above the kit BoM's Received Threshold (%) — Manohar's
+        tolerance for a kit with a short part to still count as fully
+        received (see x_ckd_received_threshold on mrp.bom). Weighs a missing
+        chassis far more than a missing clip, since cost share is already the
+        figure the kit's own pricing uses to tell "small part" from "big
+        part". Each part's own ratio is capped at 1.0 so an over-received
+        cheap part cannot buy down a genuinely short expensive one. Does
+        nothing (returns False) at the default threshold of 100 — the
+        scarcest-part rule alone already requires every part complete."""
+        threshold = kit_bom.x_ckd_received_threshold
+        if not kits_ordered or float_compare(threshold, 100.0, precision_digits=2) >= 0:
+            return False
+        weight_total = weighted = 0.0
+        for bom_line in kit_bom.bom_line_ids:
+            bid = bom_line.id
+            if bid not in per_kit:
+                continue
+            weight = line._ckd_cost_share_for(bom_line, bom_line.cost_share) or 0.0
+            ratio = min((acc[bid][0] / per_kit[bid] if bid in acc else 0.0) / kits_ordered, 1.0)
+            weight_total += weight
+            weighted += weight * ratio
+        return bool(weight_total) and float_compare(
+            (weighted / weight_total) * 100.0, threshold, precision_digits=2) >= 0
+
     def _trk_kit_figures(self, line, gate_type, kit_bom):
         """(received, passed, failed, pending, stock) of a kit line, in kits.
 
@@ -217,13 +243,25 @@ class PurchaseOrderTracking(models.Model):
         Received of a part is what _trk_move_figures says: the validated
         quantity for an ordinary receipt (so a receipt that is only QC-approved
         and still waiting for Store to validate it does not count yet), and the
-        gate's own Received figure for the module's Gate Entry type."""
+        gate's own Received figure for the module's Gate Entry type.
+
+        Exception: once _trk_kit_received_threshold_met says so, `received` is
+        raised to the full ordered quantity even though the scarcest part is
+        still short. Only `received` is touched — Reconciliation works out
+        Ordered/Received per part straight from the moves, not from this
+        figure, so the real shortfall (for the next GRN to complete) keeps
+        showing correctly regardless."""
         per_kit, acc = self._trk_kit_parts(line, gate_type, kit_bom)
         qc_rows = [(bid, r) for bid, r in acc.items() if r[5]]
         received = min(
             (acc[bid][0] / per_kit[bid] if bid in acc else 0.0 for bid in per_kit),
             default=0.0,
         )
+        if per_kit:
+            kits_ordered = line.product_uom._compute_quantity(
+                line.product_qty, kit_bom.product_uom_id) / (kit_bom.product_qty or 1.0)
+            if self._trk_kit_received_threshold_met(line, kit_bom, per_kit, acc, kits_ordered):
+                received = kits_ordered
         passed = min((r[1] / per_kit[bid] for bid, r in qc_rows), default=0.0)
         failed = max((r[2] / per_kit[bid] for bid, r in qc_rows), default=0.0)
         pending = max((r[3] / per_kit[bid] for bid, r in qc_rows), default=0.0)

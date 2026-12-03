@@ -31,6 +31,7 @@
                 <field name="x_access_purchase_approve"/>
                 <field name="x_access_purchase_view"/>
                 <field name="x_access_vendor_bill_view" optional="hide"/>
+                <field name="x_access_ckd_threshold_editor" optional="hide"/>
 
                 <field name="x_access_sale_create"/>
                 <field name="x_access_sale_approve"/>

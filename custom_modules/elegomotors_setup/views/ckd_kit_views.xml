@@ -37,11 +37,18 @@
                             <field name="x_cost_share_approved_by"/>
                             <field name="x_cost_share_approved_on"/>
                         </group>
+                        <group invisible="not x_is_ckd_kit">
+                            <field name="x_ckd_can_edit_threshold" invisible="1"/>
+                            <field name="x_ckd_received_threshold"
+                                   readonly="not x_ckd_can_edit_threshold"/>
+                        </group>
                         <div class="text-muted" colspan="2" invisible="not x_is_ckd_kit">
                             The parts' Cost Share (%) must total exactly 100 and the allocation must be
                             approved before this kit can be put on a Purchase Order. Changing a part
                             withdraws the approval; orders already confirmed keep the allocation they
-                            were frozen with.
+                            were frozen with. Received Threshold (%) lets a kit line count as fully
+                            received once its parts' cost-share-weighted average clears that %, even if
+                            the scarcest single part is still short — leave at 100 for the strict rule.
                         </div>
                     </group>
                 </xpath>

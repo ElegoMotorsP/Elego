@@ -51,6 +51,27 @@ class MrpBomCkd(models.Model):
         'res.users', string='Approved By', copy=False, readonly=True)
     x_cost_share_approved_on = fields.Datetime(
         string='Approved On', copy=False, readonly=True)
+    x_ckd_received_threshold = fields.Float(
+        string='Received Threshold (%)', default=100.0, digits=(5, 2),
+        help='A kit line counts as fully received once its parts\' cost-share-'
+             'weighted average received % clears this threshold, even if the '
+             'scarcest single part is still short — e.g. 49 of 50 parts in full '
+             'and one small-cost-share part missing still passes at 85%. Leave '
+             'at 100 to keep the strict rule (every part must be completely in). '
+             'Editable only by whoever holds "Edit CKD Received Threshold" '
+             '(Settings > Access Matrix).',
+    )
+    x_ckd_can_edit_threshold = fields.Boolean(
+        compute='_compute_x_ckd_can_edit_threshold',
+        help='Visible to everyone; only true for holders of "Edit CKD Received '
+             'Threshold" — drives the Received Threshold (%) field\'s readonly '
+             'state on the form. The real enforcement is write().',
+    )
+
+    def _compute_x_ckd_can_edit_threshold(self):
+        can_edit = self._ckd_user_can_edit_threshold()
+        for bom in self:
+            bom.x_ckd_can_edit_threshold = can_edit
 
     @api.depends('bom_line_ids.cost_share')
     def _compute_x_cost_share_total(self):
@@ -76,6 +97,48 @@ class MrpBomCkd(models.Model):
     def _ckd_user_can_approve(self):
         user = self.env.user
         return self.env.su or any(user.has_group(g) for g in APPROVER_GROUPS)
+
+    def _ckd_user_can_edit_threshold(self):
+        return self.env.su or self.env.user.has_group('elegomotors_setup.group_ckd_threshold_editor')
+
+    @api.constrains('x_ckd_received_threshold')
+    def _ckd_check_received_threshold(self):
+        for bom in self:
+            if not (0.0 < bom.x_ckd_received_threshold <= 100.0):
+                raise UserError(_('Received Threshold (%%) must be more than 0 and at most 100.'))
+
+    def write(self, vals):
+        if 'x_ckd_received_threshold' in vals and not self._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        res = super().write(vals)
+        if 'x_ckd_received_threshold' in vals:
+            self._ckd_refresh_threshold_dependents()
+        return res
+
+    def _ckd_refresh_threshold_dependents(self):
+        """x_ckd_received_threshold has no declarable @api.depends path into
+        purchase.order.line / purchase.order — the kit BoM is found by
+        _bom_find() (a search), not a stored relation — so a changed
+        threshold would otherwise sit unused until some unrelated write on
+        one of the PO's own receipts happened to trigger a recompute. Force
+        one now, on every open PO that actually uses this BoM as a CKD kit,
+        so lowering the threshold to unstick a specific stuck receipt takes
+        effect immediately."""
+        Line = self.env['purchase.order.line'].sudo()
+        products = self.env['product.product'].search([
+            '|', ('product_tmpl_id', 'in', self.product_tmpl_id.ids), ('id', 'in', self.product_id.ids),
+        ])
+        if not products:
+            return
+        lines = Line.search([
+            ('order_id.state', 'in', ('purchase', 'done')), ('product_id', 'in', products.ids),
+        ]).filtered(lambda l: l._ckd_kit_bom() in self)
+        if not lines:
+            return
+        self.env.add_to_compute(Line._fields['qty_received'], lines)
+        self.env.add_to_compute(self.env['purchase.order']._fields['x_trk_received_qty'], lines.order_id)
 
     def action_approve_cost_share(self):
         if not self._ckd_user_can_approve():

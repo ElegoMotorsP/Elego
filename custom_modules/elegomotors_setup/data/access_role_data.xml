@@ -37,6 +37,7 @@
                 ref('elegomotors_setup.group_delivery_change_operator'),
                 ref('elegomotors_setup.group_cancel_transfer_operator'),
                 ref('elegomotors_setup.group_scan_bike_operator'),
+                ref('elegomotors_setup.group_ckd_threshold_editor'),
             ])]"/>
         </record>
 

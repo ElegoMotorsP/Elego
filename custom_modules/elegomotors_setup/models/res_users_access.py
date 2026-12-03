@@ -30,6 +30,8 @@ _ACCESS_MATRIX_FIELDS = [
      'View POs (read-only)'),
     ('x_access_vendor_bill_view', 'elegomotors_setup.group_purchase_vendor_bill_viewer', 'Purchase',
      'View Vendor Bills (read-only)'),
+    ('x_access_ckd_threshold_editor', 'elegomotors_setup.group_ckd_threshold_editor', 'Purchase',
+     'Edit CKD Received Threshold (%)'),
 
     ('x_access_sale_create', 'sales_team.group_sale_salesman', 'Sales / CRM',
      'Create / Edit Quotations, Submit SO'),
@@ -113,6 +115,7 @@ class ResUsersAccessMatrix(models.Model):
     x_access_purchase_approve = fields.Boolean(string='Approve PO (2-step)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_purchase_view = fields.Boolean(string='View POs (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_vendor_bill_view = fields.Boolean(string='View Vendor Bills (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
+    x_access_ckd_threshold_editor = fields.Boolean(string='Edit CKD Received Threshold (%)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_sale_create = fields.Boolean(string='Create / Edit Quotations, Submit SO', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_sale_approve = fields.Boolean(string='Approve SO (2-step), full pipeline', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_sale_view = fields.Boolean(string='View SOs (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
