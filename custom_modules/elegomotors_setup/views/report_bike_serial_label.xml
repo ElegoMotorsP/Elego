@@ -29,7 +29,7 @@
                 <div class="page" style="page-break-after: always; text-align: center; font-family: sans-serif;">
                     <div style="font-size: 13px; font-weight: bold; margin-bottom: 2px;">
                         <span t-esc="o.product_id.product_tmpl_id.name"/>
-                        <span t-if="o.x_color" t-esc="' — ' + o.x_color.capitalize()"/>
+                        <span t-if="o.x_color" t-esc="' — ' + o.x_color.title()"/>
                     </div>
                     <img t-att-src="'/report/barcode/?barcode_type=Code128&amp;value=%s&amp;width=550&amp;height=110&amp;humanreadable=0' % o.name"
                          style="width: 95%; height: 32px;"/>
