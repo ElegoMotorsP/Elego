@@ -36,13 +36,10 @@ class MrpProduction(models.Model):
     x_lot_controller_serial = fields.Char(related='lot_producing_id.x_controller_serial', string='Controller S/N',   readonly=True)
     x_lot_charger_serial    = fields.Char(related='lot_producing_id.x_charger_serial',    string='Charger S/N',      readonly=True)
 
-    # Colour selected in batch MO wizard — stored on MO and copied to the finished lot
-    x_color = fields.Selection([
-        ('red',   'Red'),
-        ('black', 'Black'),
-        ('gray',  'Gray'),
-        ('white', 'White'),
-    ], string='Colour', copy=True)
+    # Colour selected in batch MO wizard — stored on MO and copied to the finished lot.
+    # Free text (not Selection): colours come from the Color product attribute, which
+    # grows every time a new bike model is added, so a fixed option list goes stale.
+    x_color = fields.Char(string='Colour', copy=True)
 
     # Battery type selected in batch wizard — stored as a label on the MO and lot
     x_battery_type = fields.Char(string='Battery Type', copy=True)
@@ -826,7 +823,7 @@ class MrpBarcodeWizard(models.TransientModel):
         if not color:
             for ptav in production.product_id.product_template_attribute_value_ids:
                 if ptav.attribute_id.name == 'Color':
-                    color = ptav.product_attribute_value_id.name.lower()
+                    color = ptav.product_attribute_value_id.name
                     break
 
         serial_vals = {

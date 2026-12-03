@@ -376,7 +376,7 @@ class GlobalScanWizard(models.TransientModel):
                 'x_chassis_serial':    line.x_chassis_serial,
                 'x_motor_serial':      line.x_motor_serial,
                 'x_controller_serial': line.x_controller_serial,
-                'x_color':             color.lower(),
+                'x_color':             color,
                 'x_battery_type':      unit_mo.x_battery_type or '',
             })
             # Marks the unit done → post-production QC gate kicks in exactly
@@ -458,7 +458,7 @@ class GlobalScanWizard(models.TransientModel):
         commands = []
         for lot in lots:
             model_name = lot.product_id.product_tmpl_id.name or lot.product_id.name
-            color = (lot.x_color or '').capitalize()
+            color = (lot.x_color or '').title()
             commands += [
                 'SIZE 75 mm, 50 mm',
                 'GAP 2 mm, 0 mm',

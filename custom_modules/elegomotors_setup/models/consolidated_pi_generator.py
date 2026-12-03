@@ -224,7 +224,7 @@ class ConsolidatedPiGenerator(models.AbstractModel):
         for mo in mos:
             if not mo.bom_id:
                 continue
-            mo_color = (mo.x_color or '').capitalize() or 'Unknown'
+            mo_color = (mo.x_color or '').title() or 'Unknown'
             for line in mo.bom_id.bom_line_ids:
                 pid = line.product_id.id
                 qty = line.product_qty * mo.product_qty
@@ -392,7 +392,7 @@ class ConsolidatedPiGenerator(models.AbstractModel):
                         continue
                     color_mo_count = sum(
                         1 for mo in tmpl_mos
-                        if (mo.x_color or '').capitalize() == color
+                        if (mo.x_color or '').title() == color
                     )
                     move_vals_list.append(_section(
                         f'{model_label} — {color} '
@@ -524,7 +524,7 @@ class ConsolidatedPiGenerator(models.AbstractModel):
                 # Count MOs of this color
                 color_mo_count = sum(
                     1 for mo in mos
-                    if (mo.x_color or '').capitalize() == color
+                    if (mo.x_color or '').title() == color
                 )
                 move_vals_list.append(_section(
                     f'{color} ({color_mo_count} unit{"s" if color_mo_count != 1 else ""})'
