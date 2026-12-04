@@ -653,6 +653,19 @@ class TestCkdFlow(TransactionCase):
         self.assertTrue(line._ckd_kit_fully_received())
         self.assertTrue(po.x_receipt_complete, 'every part is now actually in')
 
+    def test_po_form_short_parts_message_names_the_part_and_clears_once_complete(self):
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 16.0},
+                      cancel_remainder=True)
+        po.invalidate_recordset()
+        self.assertIn(self.suspension.display_name, po.x_ckd_short_parts_message)
+        self.assertIn('4.0', po.x_ckd_short_parts_message, '20 owed - 16 received = 4 still short')
+        second = self._grn(po)
+        self._receive(second)
+        po.invalidate_recordset()
+        self.assertFalse(po.x_ckd_short_parts_message, 'nothing left owed once the last part arrives')
+
     def test_received_threshold_value_must_be_between_0_and_100(self):
         with self.assertRaises(UserError):
             self.bom.sudo().x_ckd_received_threshold = 0.0

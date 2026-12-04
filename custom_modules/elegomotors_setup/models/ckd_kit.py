@@ -453,11 +453,40 @@ class PurchaseOrderCkd(models.Model):
 
     x_has_ckd_kit = fields.Boolean(
         string='Has CKD Kit', compute='_compute_x_has_ckd_kit')
+    x_ckd_short_parts_message = fields.Char(
+        compute='_compute_x_ckd_short_parts_message',
+        help='Which CKD kit parts on this PO still have something left to '
+             'receive, right on the PO form — not only in CKD Reconciliation. '
+             'Blank once every part has genuinely arrived (independent of any '
+             "kit's Received Threshold, which only affects billing).",
+    )
 
     @api.depends('order_line.product_id')
     def _compute_x_has_ckd_kit(self):
         for po in self:
             po.x_has_ckd_kit = bool(po._ckd_kit_lines())
+
+    @api.depends(
+        'order_line.move_ids.state', 'order_line.move_ids.quantity',
+        'order_line.move_ids.bom_line_id', 'order_line.move_ids.location_id',
+    )
+    def _compute_x_ckd_short_parts_message(self):
+        for po in self:
+            short = {}  # product -> total still owed, summed across every kit line sharing it
+            for line in po._ckd_kit_lines():
+                bom = line._ckd_kit_bom()
+                for bom_line in bom.bom_line_ids:
+                    remaining = line._ckd_part_to_receive(bom_line)
+                    if float_compare(remaining, 0.0, precision_rounding=bom_line.product_uom_id.rounding) > 0:
+                        short[bom_line.product_id] = short.get(bom_line.product_id, 0.0) + remaining
+            if not short:
+                po.x_ckd_short_parts_message = False
+                continue
+            parts = sorted(short.items(), key=lambda kv: kv[0].display_name)
+            po.x_ckd_short_parts_message = _(
+                'Still short: %s.',
+                ', '.join('%s (%s)' % (product.display_name, qty) for product, qty in parts),
+            )
 
     def _ckd_kit_lines(self):
         """PO lines whose product is a CKD kit. One BoM lookup per order, and

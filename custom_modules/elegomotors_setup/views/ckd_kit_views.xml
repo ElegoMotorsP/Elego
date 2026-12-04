@@ -191,6 +191,15 @@
                             string="CKD Reconciliation" class="btn-secondary"
                             invisible="not x_has_ckd_kit or state not in ('purchase', 'done')"/>
                 </xpath>
+                <xpath expr="//sheet" position="before">
+                    <field name="x_ckd_short_parts_message" invisible="1"/>
+                    <div class="alert alert-warning mb-0" role="alert"
+                         invisible="not x_ckd_short_parts_message">
+                        <field name="x_ckd_short_parts_message" readonly="1" nolabel="1"/>
+                        A part still short keeps this PO open for another receipt —
+                        make a new GRN for what's missing once it arrives.
+                    </div>
+                </xpath>
             </field>
         </record>
 
