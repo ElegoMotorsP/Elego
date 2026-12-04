@@ -623,6 +623,36 @@ class TestCkdFlow(TransactionCase):
         self.bom.sudo().x_ckd_received_threshold = 75.0
         self.assertKitReceived(po, 10.0, 'immediately after the threshold is lowered, no other write needed')
 
+    def test_po_still_eligible_for_another_grn_while_a_part_is_short_past_threshold(self):
+        """Crossing the Received Threshold marks the kit line fully received
+        for billing, but x_receipt_complete (which gates the GRN picker's
+        Source PO dropdown, domain x_receipt_complete = False) must stay
+        False until the genuinely short part — suspension — actually
+        arrives, or the PO could never be offered a follow-up GRN again."""
+        self.bom.sudo().x_ckd_received_threshold = 75.0
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 0.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 10.0, 'weighted 80% clears the 75% threshold')
+        po.invalidate_recordset()
+        line = po.order_line
+        self.assertFalse(
+            line._ckd_kit_fully_received(),
+            'suspension is still 0 of 20 — the real per-part check must say so')
+        self.assertFalse(
+            po.x_receipt_complete,
+            'a follow-up GRN must stay possible despite the kit reading fully received')
+
+        second = self._grn(po)
+        offered = {m.product_id: m.product_uom_qty for m in second.move_ids}
+        self.assertEqual(offered, {self.suspension: 20.0},
+                          'only the genuinely short part is offered, not chassis/motor again')
+        self._receive(second)
+        po.invalidate_recordset()
+        self.assertTrue(line._ckd_kit_fully_received())
+        self.assertTrue(po.x_receipt_complete, 'every part is now actually in')
+
     def test_received_threshold_value_must_be_between_0_and_100(self):
         with self.assertRaises(UserError):
             self.bom.sudo().x_ckd_received_threshold = 0.0

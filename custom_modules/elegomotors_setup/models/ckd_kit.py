@@ -427,6 +427,26 @@ class PurchaseOrderLineCkd(models.Model):
         order = self.order_id
         return order._trk_kit_figures(self, order._trk_gate_entry_type(), bom)[0]
 
+    def _ckd_kit_fully_received(self):
+        """True once every part of this CKD kit line has nothing left to
+        receive — the real, physical completeness, unaffected by the kit
+        BoM's Received Threshold (%). qty_received can read "fully received"
+        once the threshold is cleared even with a part still short (that is
+        the point of the threshold); x_receipt_complete must not agree, or
+        the PO would vanish from the GRN picker's Source PO dropdown
+        (domain: x_receipt_complete = False) with the shortfall never
+        receivable again."""
+        self.ensure_one()
+        bom = self._ckd_kit_bom()
+        if not bom:
+            return True
+        return all(
+            float_compare(
+                self._ckd_part_to_receive(bl), 0.0, precision_rounding=bl.product_uom_id.rounding,
+            ) <= 0
+            for bl in bom.bom_line_ids
+        )
+
 
 class PurchaseOrderCkd(models.Model):
     _inherit = 'purchase.order'
@@ -456,6 +476,26 @@ class PurchaseOrderCkd(models.Model):
                 if bom and bom.x_is_ckd_kit:
                     lines |= line
         return lines
+
+    # x_receipt_complete (purchase_order.py) drives the Source PO dropdown's
+    # domain on a new GRN (x_receipt_complete = False) — a PO must stay there
+    # until every part has genuinely arrived. Its base compute reads
+    # order_line.qty_received, which for a CKD kit line can say "fully
+    # received" once the Received Threshold (%) is cleared even with a part
+    # still short (see x_ckd_kit_qty_received / x_ckd_received_threshold) —
+    # exactly the case where a follow-up GRN is still needed. Re-check CKD
+    # kit lines against the real per-part remaining instead.
+    @api.depends(
+        'order_line.qty_received', 'order_line.product_qty', 'state',
+        'order_line.move_ids.state', 'order_line.move_ids.quantity',
+        'order_line.move_ids.bom_line_id', 'order_line.move_ids.location_id',
+    )
+    def _compute_x_receipt_complete(self):
+        super()._compute_x_receipt_complete()
+        for po in self:
+            kit_lines = po._ckd_kit_lines()
+            if kit_lines and not all(line._ckd_kit_fully_received() for line in kit_lines):
+                po.x_receipt_complete = False
 
     def button_confirm(self):
         for po in self:
