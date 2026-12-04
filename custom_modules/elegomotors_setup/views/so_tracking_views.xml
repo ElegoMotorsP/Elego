@@ -38,10 +38,12 @@
                     <field name="x_trk_return_qty" string="Return" sum="Return" optional="hide"/>
                     <field name="qty_delivered" string="Net Delivered" sum="Net Delivered"/>
                     <field name="x_trk_pending_dispatch_qty" string="Pending Dispatch" sum="Pending Dispatch"/>
-                    <field name="x_trk_do_refs" optional="hide"/>
+                    <!-- Always visible, not optional - same treatment as PO Tracking's
+                         own GRN / invoice reference columns (po_tracking_views.xml) -->
+                    <field name="x_trk_do_refs" string="DO / Out Order No."/>
                     <field name="x_trk_dispatch_date" widget="date" optional="hide"/>
                     <field name="x_trk_delivery_status"/>
-                    <field name="x_trk_invoice_refs" optional="hide"/>
+                    <field name="x_trk_invoice_refs" string="Invoice No. / Date"/>
                     <field name="qty_invoiced" string="Invoiced" sum="Invoiced" optional="hide"/>
                     <field name="qty_to_invoice" string="Pending Invoice" sum="Pending Invoice" optional="hide"/>
                     <field name="price_unit" string="Unit Price" optional="hide"/>

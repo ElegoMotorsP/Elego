@@ -19,14 +19,21 @@ from odoo import api, fields, models
 from odoo.tools import float_compare, float_is_zero
 
 SO_TRACKING_STAGES = [
-    ('quotation', 'Quotation Pending'),
+    # Short labels on purpose: this selection's label is what the list's
+    # "Current Stage" badge column shows, and the longer original wording
+    # ("Approved - Dispatch Pending", "Fully Dispatched - Invoice Pending",
+    # ...) was wide enough to get ellipsis-truncated there (e.g. "Approve...",
+    # "Fully Inv..."), unreadable in the one column meant to summarise the
+    # whole row. Approval Status / Delivery Status / Invoice Status columns
+    # already carry the fuller detail, so nothing is lost.
+    ('quotation', 'Quotation'),
     ('rejected', 'Rejected'),
-    ('approval', 'Approval Pending'),
-    ('dispatch_pending', 'Approved - Dispatch Pending'),
-    ('partial_dispatch', 'Partially Dispatched'),
-    ('invoice_pending', 'Fully Dispatched - Invoice Pending'),
-    ('partial_invoice', 'Partially Invoiced'),
-    ('completed', 'Fully Invoiced'),
+    ('approval', 'Approval'),
+    ('dispatch_pending', 'To Dispatch'),
+    ('partial_dispatch', 'Partial Dispatch'),
+    ('invoice_pending', 'To Invoice'),
+    ('partial_invoice', 'Partial Invoice'),
+    ('completed', 'Completed'),
     ('cancelled', 'Cancelled'),
 ]
 
