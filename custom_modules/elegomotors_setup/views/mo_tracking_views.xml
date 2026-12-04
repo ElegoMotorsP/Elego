@@ -88,16 +88,17 @@
                 (0, 0, {'view_mode': 'form', 'view_id': ref('mrp.mrp_production_form_view')})]"/>
         </record>
 
-        <!-- Shown directly on the Manufacturing app menu (Community mrp has no
-             built-in "Reporting" submenu to anchor under, unlike Purchase/Sales
-             - see purchase.purchase_report_main / sale.menu_sale_report). First
-             shown to anyone who already holds Manufacturing app access
-             (mrp.group_mrp_user / mrp.group_mrp_manager) - Manohar can extend
-             that to anyone else straight from Settings > Access Matrix, same as
-             he already does for every other Manufacturing permission there. -->
+        <!-- Under Manufacturing > Reporting (alongside Work Orders / Overall
+             Equipment Effectiveness / Production Analysis), not top-level -
+             same placement as purchase.purchase_report_main / sale.menu_sale_report
+             for PO/SO Tracking. First shown to anyone who already holds
+             Manufacturing app access (mrp.group_mrp_user / mrp.group_mrp_manager)
+             - Manohar can extend that to anyone else straight from Settings >
+             Access Matrix, same as he already does for every other Manufacturing
+             permission there. -->
         <menuitem id="menu_mo_tracking"
                   name="MO Tracking"
-                  parent="mrp.menu_mrp_root"
+                  parent="mrp.menu_mrp_reporting"
                   action="action_mo_tracking"
                   groups="mrp.group_mrp_user,mrp.group_mrp_manager,account.group_account_user,base.group_erp_manager"
                   sequence="90"/>
@@ -142,10 +143,24 @@
 
         <menuitem id="menu_mo_tracking_export"
                   name="MO Tracking Excel"
-                  parent="mrp.menu_mrp_root"
+                  parent="mrp.menu_mrp_reporting"
                   action="action_mo_tracking_export"
                   groups="mrp.group_mrp_user,mrp.group_mrp_manager,account.group_account_user,base.group_erp_manager"
                   sequence="91"/>
+
+        <!-- Widen the standard Reporting menu's own visibility (default:
+             mrp.group_mrp_manager only) so it still shows for every group
+             MO Tracking / MO Tracking Excel above allow - otherwise those
+             groups would lose the menu entirely, since ir.ui.menu visibility
+             requires every ancestor's own groups check to pass too. Same
+             widening PO/SO Tracking already do on their own Reporting menus. -->
+        <record id="mrp.menu_mrp_reporting" model="ir.ui.menu">
+            <field name="groups_id" eval="[
+                (4, ref('mrp.group_mrp_user')),
+                (4, ref('account.group_account_user')),
+                (4, ref('base.group_erp_manager')),
+            ]"/>
+        </record>
 
     </data>
 </odoo>
