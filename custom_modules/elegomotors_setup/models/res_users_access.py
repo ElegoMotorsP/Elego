@@ -30,8 +30,8 @@ _ACCESS_MATRIX_FIELDS = [
      'View POs (read-only)'),
     ('x_access_vendor_bill_view', 'elegomotors_setup.group_purchase_vendor_bill_viewer', 'Purchase',
      'View Vendor Bills (read-only)'),
-    ('x_access_ckd_threshold_editor', 'elegomotors_setup.group_ckd_threshold_editor', 'Purchase',
-     'Edit CKD Received Threshold (%)'),
+    # x_access_ckd_threshold_editor is NOT in this list on purpose — see its
+    # field declaration below for why.
 
     ('x_access_sale_create', 'sales_team.group_sale_salesman', 'Sales / CRM',
      'Create / Edit Quotations, Submit SO'),
@@ -115,7 +115,24 @@ class ResUsersAccessMatrix(models.Model):
     x_access_purchase_approve = fields.Boolean(string='Approve PO (2-step)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_purchase_view = fields.Boolean(string='View POs (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_vendor_bill_view = fields.Boolean(string='View Vendor Bills (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
-    x_access_ckd_threshold_editor = fields.Boolean(string='Edit CKD Received Threshold (%)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
+    # Deliberately its OWN compute/inverse, not the shared _compute_access_matrix /
+    # _inverse_access_matrix pair every other x_access_* field above and below uses.
+    # Reproduced live: tick ONLY this box on a user, save, and every one of that
+    # user's OTHER checked permissions came back unticked. Root cause: every
+    # x_access_* field shares one inverse (_inverse_access_matrix) that reads ALL
+    # ~27 fields and reissues the user's ENTIRE tracked group membership from
+    # whatever it reads. Reading any field not yet in cache re-triggers the
+    # shared compute for the whole batch, which recomputes every field — this one
+    # included — from groups_id as it stood before THIS write even started,
+    # clobbering the just-ticked value back to its old state before the inverse
+    # ever gets to add the group. A field with its own compute/inverse pair never
+    # enters that shared batch, so it can't be clobbered by it and can't clobber
+    # the other 26 either.
+    x_access_ckd_threshold_editor = fields.Boolean(
+        string='Edit CKD Received Threshold (%)',
+        compute='_compute_x_access_ckd_threshold_editor',
+        inverse='_inverse_x_access_ckd_threshold_editor',
+    )
     x_access_sale_create = fields.Boolean(string='Create / Edit Quotations, Submit SO', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_sale_approve = fields.Boolean(string='Approve SO (2-step), full pipeline', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
     x_access_sale_view = fields.Boolean(string='View SOs (read-only)', compute='_compute_access_matrix', inverse='_inverse_access_matrix')
@@ -173,6 +190,19 @@ class ResUsersAccessMatrix(models.Model):
             user.write({
                 'groups_id': [(4, gid) for gid in add_ids] + [(3, gid) for gid in remove_ids],
             })
+
+    @api.depends('groups_id')
+    def _compute_x_access_ckd_threshold_editor(self):
+        group = self.env.ref('elegomotors_setup.group_ckd_threshold_editor', raise_if_not_found=False)
+        for user in self:
+            user.x_access_ckd_threshold_editor = bool(group) and group.id in user.groups_id.ids
+
+    def _inverse_x_access_ckd_threshold_editor(self):
+        group = self.env.ref('elegomotors_setup.group_ckd_threshold_editor', raise_if_not_found=False)
+        if not group:
+            return
+        for user in self:
+            user.write({'groups_id': [(4 if user.x_access_ckd_threshold_editor else 3, group.id)]})
 
     def _apply_access_role(self, role):
         """Grant every group in `role` to self, plus base.group_user so the
