@@ -3,7 +3,7 @@
 kit pricing (full and short delivery), PO tracking, Bill of Entry landed cost
 and the reconciliation. Runs on every Odoo.sh build."""
 from odoo import Command
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -561,6 +561,126 @@ class TestCkdFlow(TransactionCase):
         self.assertKitReceived(po, 4.0, 'second GRN created')
         self._receive(second)
         self.assertKitReceived(po, 10.0, 'second GRN validated')
+
+    def _user(self, login, extra_groups):
+        groups = [self.env.ref('base.group_user')] + [self.env.ref(xmlid) for xmlid in extra_groups]
+        return self.env['res.users'].with_context(no_reset_password=True).create({
+            'name': login, 'login': login,
+            'groups_id': [Command.set([g.id for g in groups])],
+        })
+
+    def test_received_threshold_default_keeps_the_strict_scarcest_part_rule(self):
+        """At the default threshold (100), a kit with one missing part still
+        reads 0 received even though its cost-share-weighted average (80%,
+        from chassis + motor alone) would clear any real tolerance — the
+        default must not change today's behaviour for every kit that has
+        never had its threshold touched."""
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 0.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 0.0, 'suspension missing entirely, threshold still 100')
+
+    def test_received_threshold_lets_a_short_kit_count_as_received(self):
+        """Same short receipt (chassis + motor fully in, suspension entirely
+        missing): chassis 50% + motor 30% cost share fully received, 20%
+        (suspension) at 0% -> weighted average 80%. An 75% threshold passes
+        it; an 85% threshold does not, and the scarcest-part figure (0) is
+        unchanged until it does."""
+        self.bom.sudo().x_ckd_received_threshold = 75.0
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 0.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 10.0, 'weighted 80% clears a 75% threshold')
+        self.assertAlmostEqual(po.order_line.qty_to_invoice, 10.0,
+                                msg='crossing the threshold must also unlock billing')
+
+        self.bom.sudo().x_ckd_received_threshold = 85.0
+        self.assertKitReceived(po, 0.0, 'weighted 80% does not clear an 85% threshold; strict rule applies')
+
+    def test_received_threshold_caps_each_part_so_over_delivery_cannot_buy_down_a_short_one(self):
+        """Chassis (50% cost share) missing entirely, motor (30%) fully in,
+        suspension (20%) over-received 3x (60 of 20). Uncapped, that would
+        read 50*0 + 30*1.0 + 20*3.0 = 90% and clear an 85% threshold purely
+        on the strength of over-shipped suspensions. Capped at 100% per part,
+        it is 50*0 + 30*1.0 + 20*1.0 = 50%, which does not."""
+        self.bom.sudo().x_ckd_received_threshold = 85.0
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 0.0, self.motor: 10.0, self.suspension: 60.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 0.0, 'chassis missing entirely; suspension over-delivery must not compensate')
+
+    def test_received_threshold_recomputes_immediately_on_an_open_po(self):
+        """Lowering the threshold to unstick a specific stuck receipt must take
+        effect at once, not only after some unrelated write on the PO."""
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 0.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 0.0, 'before the threshold is lowered')
+        self.bom.sudo().x_ckd_received_threshold = 75.0
+        self.assertKitReceived(po, 10.0, 'immediately after the threshold is lowered, no other write needed')
+
+    def test_po_still_eligible_for_another_grn_while_a_part_is_short_past_threshold(self):
+        """Crossing the Received Threshold marks the kit line fully received
+        for billing, but x_receipt_complete (which gates the GRN picker's
+        Source PO dropdown, domain x_receipt_complete = False) must stay
+        False until the genuinely short part — suspension — actually
+        arrives, or the PO could never be offered a follow-up GRN again."""
+        self.bom.sudo().x_ckd_received_threshold = 75.0
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 0.0},
+                      cancel_remainder=True)
+        self.assertKitReceived(po, 10.0, 'weighted 80% clears the 75% threshold')
+        po.invalidate_recordset()
+        line = po.order_line
+        self.assertFalse(
+            line._ckd_kit_fully_received(),
+            'suspension is still 0 of 20 — the real per-part check must say so')
+        self.assertFalse(
+            po.x_receipt_complete,
+            'a follow-up GRN must stay possible despite the kit reading fully received')
+
+        second = self._grn(po)
+        offered = {m.product_id: m.product_uom_qty for m in second.move_ids}
+        self.assertEqual(offered, {self.suspension: 20.0},
+                          'only the genuinely short part is offered, not chassis/motor again')
+        self._receive(second)
+        po.invalidate_recordset()
+        self.assertTrue(line._ckd_kit_fully_received())
+        self.assertTrue(po.x_receipt_complete, 'every part is now actually in')
+
+    def test_po_form_short_parts_message_names_the_part_and_clears_once_complete(self):
+        po = self._approved_confirmed_po(kits=10, price=1000.0)
+        picking = self._grn(po)
+        self._receive(picking, quantities={self.chassis: 10.0, self.motor: 10.0, self.suspension: 16.0},
+                      cancel_remainder=True)
+        po.invalidate_recordset()
+        self.assertIn(self.suspension.display_name, po.x_ckd_short_parts_message)
+        self.assertIn('4.0', po.x_ckd_short_parts_message, '20 owed - 16 received = 4 still short')
+        second = self._grn(po)
+        self._receive(second)
+        po.invalidate_recordset()
+        self.assertFalse(po.x_ckd_short_parts_message, 'nothing left owed once the last part arrives')
+
+    def test_received_threshold_value_must_be_between_0_and_100(self):
+        with self.assertRaises(UserError):
+            self.bom.sudo().x_ckd_received_threshold = 0.0
+        with self.assertRaises(UserError):
+            self.bom.sudo().x_ckd_received_threshold = 150.0
+
+    def test_received_threshold_editing_is_permission_gated(self):
+        plain = self._user('zz_ckd_threshold_plain', ['purchase.group_purchase_manager'])
+        editor = self._user('zz_ckd_threshold_editor', [
+            'purchase.group_purchase_manager', 'elegomotors_setup.group_ckd_threshold_editor',
+        ])
+        with self.assertRaises(AccessError):
+            self.bom.with_user(plain).x_ckd_received_threshold = 85.0
+        self.bom.with_user(editor).x_ckd_received_threshold = 85.0
+        self.assertAlmostEqual(self.bom.x_ckd_received_threshold, 85.0)
 
     def test_import_flag_follows_the_vendor_country(self):
         home = self.company.account_fiscal_country_id or self.company.country_id

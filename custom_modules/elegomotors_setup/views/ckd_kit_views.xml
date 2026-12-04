@@ -19,6 +19,10 @@
                         <button name="action_withdraw_cost_share_approval" type="object"
                                 string="Withdraw Approval"
                                 invisible="not x_is_ckd_kit or not x_cost_share_approved"/>
+                        <field name="x_ckd_can_edit_threshold" invisible="1"/>
+                        <button name="action_open_ckd_threshold_wizard" type="object"
+                                string="Set Received Threshold" class="btn-secondary"
+                                invisible="not x_is_ckd_kit or not x_ckd_can_edit_threshold"/>
                     </header>
                 </xpath>
                 <xpath expr="//sheet/group" position="after">
@@ -37,17 +41,47 @@
                             <field name="x_cost_share_approved_by"/>
                             <field name="x_cost_share_approved_on"/>
                         </group>
+                        <group invisible="not x_is_ckd_kit">
+                            <field name="x_ckd_received_threshold" readonly="1"/>
+                        </group>
                         <div class="text-muted" colspan="2" invisible="not x_is_ckd_kit">
                             The parts' Cost Share (%) must total exactly 100 and the allocation must be
                             approved before this kit can be put on a Purchase Order. Changing a part
                             withdraws the approval; orders already confirmed keep the allocation they
-                            were frozen with.
+                            were frozen with. Received Threshold (%) lets a kit line count as fully
+                            received once its parts' cost-share-weighted average clears that %, even if
+                            the scarcest single part is still short — leave at 100 for the strict rule.
+                            Changed from the "Set Received Threshold" button above (requires its own
+                            permission), not by editing the field directly.
                         </div>
                     </group>
                 </xpath>
                 <xpath expr="//field[@name='bom_line_ids']/list//field[@name='cost_share']" position="attributes">
                     <attribute name="optional">show</attribute>
                 </xpath>
+            </field>
+        </record>
+
+        <!-- ───────── Set Received Threshold wizard ───────── -->
+        <record id="view_ckd_threshold_wizard_form" model="ir.ui.view">
+            <field name="name">elegomotors.ckd.threshold.wizard.form</field>
+            <field name="model">elegomotors.ckd.threshold.wizard</field>
+            <field name="arch" type="xml">
+                <form string="Set Received Threshold">
+                    <group>
+                        <field name="bom_id" readonly="1"/>
+                        <field name="threshold"/>
+                    </group>
+                    <div class="text-muted">
+                        A kit line counts as fully received once its parts' cost-share-weighted
+                        average received % clears this threshold, even if the scarcest single part
+                        is still short. Leave at 100 to keep the strict rule.
+                    </div>
+                    <footer>
+                        <button name="action_confirm" type="object" string="Confirm" class="btn-primary"/>
+                        <button string="Cancel" class="btn-secondary" special="cancel"/>
+                    </footer>
+                </form>
             </field>
         </record>
 
@@ -156,6 +190,15 @@
                     <button name="action_open_ckd_reconciliation" type="object"
                             string="CKD Reconciliation" class="btn-secondary"
                             invisible="not x_has_ckd_kit or state not in ('purchase', 'done')"/>
+                </xpath>
+                <xpath expr="//field[@name='order_line']" position="after">
+                    <field name="x_ckd_short_parts_message" invisible="1"/>
+                    <div class="alert alert-warning mb-0 mt-2" role="alert"
+                         invisible="not x_ckd_short_parts_message">
+                        <field name="x_ckd_short_parts_message" readonly="1" nolabel="1"/>
+                        A part still short keeps this PO open for another receipt —
+                        make a new GRN for what's missing once it arrives.
+                    </div>
                 </xpath>
             </field>
         </record>
