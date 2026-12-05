@@ -13,6 +13,32 @@ from odoo.http import request
 from .connect_auth import _json_response, _parse_json_body, log_connect_call, require_connect_bearer_token
 
 
+def _like_literal(text):
+    """`text` for an =ilike domain, matched literally (no % / _ wildcards)."""
+    return text.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_')
+
+
+def connect_decision_user(body):
+    """The Odoo user an approval or rejection requested from Elego Connect is
+    recorded as (E2E-1205 D15: the chatter said "Public user", the identity
+    of these token-authenticated routes). Connect sends the person's login
+    (their email) as `actorLogin`: an internal Odoo user with that login (or
+    email) is used, so "Accounts approval recorded by ..." names them.
+    Anyone without an Odoo account is recorded as the system user (OdooBot);
+    the "(Requested via Elego Connect by ...)" note still names them."""
+    login = (body.get('actorLogin') or '').strip()
+    Users = request.env['res.users'].sudo()
+    if login:
+        pattern = _like_literal(login)
+        user = Users.search([
+            ('share', '=', False),
+            '|', ('login', '=ilike', pattern), ('email', '=ilike', pattern),
+        ], limit=1)
+        if user:
+            return user
+    return request.env.ref('base.user_root')
+
+
 class ConnectOrdersApiController(http.Controller):
 
     @http.route(
@@ -99,7 +125,7 @@ class ConnectOrdersApiController(http.Controller):
             log_connect_call(client.client_id, 'orders/approve', str(odoo_sale_order_id), 'order_not_found')
             return _json_response({'error': 'order_not_found'})
 
-        error = order.connect_record_decision(
+        error = order.with_user(connect_decision_user(body)).connect_record_decision(
             'approve', approver=approver, actor_label=(body.get('actorLabel') or '').strip(),
         )
         if error:
@@ -130,7 +156,7 @@ class ConnectOrdersApiController(http.Controller):
             log_connect_call(client.client_id, 'orders/reject', str(odoo_sale_order_id), 'order_not_found')
             return _json_response({'error': 'order_not_found'})
 
-        error = order.connect_record_decision(
+        error = order.with_user(connect_decision_user(body)).connect_record_decision(
             'reject', reason=reason, actor_label=(body.get('actorLabel') or '').strip(),
         )
         if error:
