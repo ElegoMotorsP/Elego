@@ -1,1 +1,3 @@
 from . import test_delivery_estimator
+from . import test_warranty_connect
+from . import test_connect_dealers

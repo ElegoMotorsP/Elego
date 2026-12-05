@@ -520,12 +520,18 @@ class SaleOrder(models.Model):
                     deliveries = order.picking_ids.filtered(
                         lambda p: p.picking_type_code == 'outgoing' and p.state != 'cancel'
                     )
-                    if not deliveries or any(p.state != 'done' for p in deliveries):
+                    # GST: the tax invoice is due when goods are delivered, so
+                    # delivered bikes can be invoiced while a backorder is still
+                    # open (bikes invoice by delivered quantity). At least one
+                    # delivery must be validated, and every validated one must
+                    # carry serials for what it shipped (E2E D9).
+                    done = deliveries.filtered(lambda p: p.state == 'done')
+                    if not done:
                         raise UserError(
                             f'{order.name}: the outgoing delivery must be validated '
                             f'before an invoice can be created.'
                         )
-                    if any(not p.x_bike_serials_scanned for p in deliveries):
+                    if any(not p._ego_bike_serials_ok_for_invoice() for p in done):
                         raise UserError(
                             f'{order.name}: bike serial numbers must be scanned on '
                             f'the delivery ("Scan Bike Serials") before an invoice '

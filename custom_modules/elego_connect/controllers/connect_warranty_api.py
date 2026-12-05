@@ -13,11 +13,38 @@ from odoo.exceptions import UserError
 from odoo.http import request
 
 from odoo.addons.elegomotors_setup.controllers.warranty_api import (
+    WarrantyApiController,
     _json_response,
     _parse_json_body,
     _require_bearer_token,
     _log,
 )
+
+# A claim in one of these is finished; a new claim on the same part is a new claim.
+CLOSED_CLAIM_STATES = (
+    'completed', 'rejected', 'cancelled', 'closed', 'failed_part_returned_scrapped',
+)
+
+
+def _ilike_exact(value):
+    """An `=ilike` pattern matching `value` exactly, whatever the case."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def find_lot(env, identifier):
+    """The stock.lot a dealer/customer means by `identifier`: its lot name or its
+    frame chassis (x_chassis_serial), exact first, then ignoring case (AS-15)."""
+    Lot = env['stock.lot'].sudo()
+    for field in ('name', 'x_chassis_serial'):
+        lot = Lot.search([(field, '=', identifier)], limit=1)
+        if lot:
+            return lot
+    pattern = _ilike_exact(identifier)
+    for field in ('name', 'x_chassis_serial'):
+        lot = Lot.search([(field, '=ilike', pattern)], limit=1)
+        if lot:
+            return lot
+    return Lot
 
 
 class ConnectWarrantyApiExtension(http.Controller):
@@ -52,10 +79,7 @@ class ConnectWarrantyApiExtension(http.Controller):
         if not identifier:
             return _json_response({'error': 'chassisNumber is required'}, status=400)
 
-        Lot = request.env['stock.lot'].sudo()
-        lot = Lot.search([('name', '=', identifier)], limit=1)
-        if not lot:
-            lot = Lot.search([('x_chassis_serial', '=', identifier)], limit=1)
+        lot = find_lot(request.env, identifier)
         if not lot:
             _log(client.client_id, 'resolve-chassis', identifier, 'not_found')
             return _json_response({'error': 'not_found'})
@@ -279,4 +303,120 @@ class ConnectWarrantyApiExtension(http.Controller):
                 'waterDamageCovered': bool(rule.water_damage_covered),
                 'active': bool(rule.active),
             } for rule in rules],
+        })
+
+
+class ConnectWarrantyClaimApi(WarrantyApiController):
+    """Overrides two elegomotors_setup routes (same URLs) for Elego Connect.
+
+    POST /elegomotors/warranty/claims — when the caller names the filing dealer
+    (dealerCode), the claim is that dealer's (E2E-1205 AS-04, product decision 3:
+    a dealer may file a claim on a bike another dealer sold). The selling dealer
+    stays on the claim as selling_dealer_id. Also idempotent (G20): the same
+    dealer filing again for the same registration while a claim is still open
+    gets that claim back (duplicate: true) instead of a second one — so a
+    retry after a lost response cannot double-file. Without dealerCode the
+    original route runs unchanged.
+
+    GET /elegomotors/warranty/claims/<n> — adds the dealer steps after dispatch
+    (deliveryConfirmed, failedPartAction) and both dealers.
+    """
+
+    @http.route()
+    def file_claim(self, **kwargs):
+        client, error_response = _require_bearer_token()
+        if error_response:
+            return error_response
+        body, error_response = _parse_json_body()
+        if error_response:
+            return error_response
+
+        dealer_code = (body.get('dealerCode') or '').strip()
+        if not dealer_code:
+            return super().file_claim(**kwargs)
+
+        chassis_number = (body.get('chassisNumber') or '').strip()
+        component = (body.get('component') or '').strip()
+        claim_type = (body.get('claimType') or '').strip()
+        repair_location = (body.get('repairLocation') or '').strip()
+        reason = (body.get('reason') or '').strip()
+        missing = [
+            name for name, val in [
+                ('chassisNumber', chassis_number), ('component', component),
+                ('claimType', claim_type), ('repairLocation', repair_location),
+                ('reason', reason),
+            ] if not val
+        ]
+        if missing:
+            return _json_response({'error': 'missing_fields', 'fields': missing}, status=400)
+
+        env = request.env
+        dealer = env['res.partner'].sudo().search([('x_dealer_code', '=', dealer_code)], limit=1)
+        if not dealer:
+            _log(client.client_id, 'claims', chassis_number, 'invalid_dealer_code')
+            return _json_response({'error': 'invalid_dealer_code'})
+
+        registration = env['elegomotors.warranty.registration'].sudo().search([
+            ('chassis_number', '=', chassis_number),
+            ('component', '=', component),
+            ('state', '=', 'active'),
+        ], limit=1)
+        if not registration:
+            _log(client.client_id, 'claims', chassis_number, 'no_active_registration')
+            return _json_response({'error': 'no_active_registration_for_component'})
+
+        Claim = env['elegomotors.warranty.claim'].sudo()
+        existing = Claim.search([
+            ('registration_id', '=', registration.id),
+            ('dealer_id', '=', dealer.id),
+            ('state', 'not in', CLOSED_CLAIM_STATES),
+        ], order='id desc', limit=1)
+        if existing:
+            _log(client.client_id, 'claims', chassis_number, f'duplicate of {existing.claim_number}')
+            return _json_response({
+                'claimNumber': existing.claim_number, 'status': existing.state, 'duplicate': True,
+            })
+
+        claim = Claim.create({
+            'registration_id': registration.id,
+            'filing_dealer_id': dealer.id,
+            'faulty_part_name': body.get('faultyPartName') or component,
+            'faulty_part_serial': body.get('faultyPartSerial'),
+            'faulty_part_photo': body.get('photoBase64'),
+            'reason': reason,
+            'reported_usage': body.get('reportedUsage') or 0,
+            'claim_type': claim_type,
+            'repair_location': repair_location,
+            'state': 'submitted',
+        })
+        if registration.dealer_id and registration.dealer_id != dealer:
+            claim.message_post(
+                body=f'Filed by {dealer.name}. The bike was sold by {registration.dealer_id.name}.',
+            )
+        _log(client.client_id, 'claims', chassis_number, claim.claim_number)
+        return _json_response({'claimNumber': claim.claim_number, 'status': claim.state})
+
+    @http.route()
+    def claim_status(self, claim_number, **kwargs):
+        client, error_response = _require_bearer_token()
+        if error_response:
+            return error_response
+
+        claim = request.env['elegomotors.warranty.claim'].sudo().search(
+            [('claim_number', '=', claim_number)], limit=1
+        )
+        _log(client.client_id, 'claims/status', claim.chassis_number if claim else '', claim_number)
+        if not claim:
+            return _json_response({'error': 'claim_not_found'})
+        return _json_response({
+            'claimNumber': claim.claim_number,
+            'status': claim.state,
+            'claimType': claim.claim_type,
+            'faultyPartName': claim.faulty_part_name,
+            'reason': claim.reason,
+            'rejectionReason': claim.rejection_reason or None,
+            'dealerCode': claim.dealer_id.x_dealer_code or None,
+            'sellingDealerCode': claim.selling_dealer_id.x_dealer_code or None,
+            'deliveryConfirmed': claim._delivery_confirmed(),
+            'failedPartAction': claim.failed_part_action or None,
         })

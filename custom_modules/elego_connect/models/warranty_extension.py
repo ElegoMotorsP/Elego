@@ -15,7 +15,7 @@ default' just means: if this module is ever uninstalled, any claim sitting
 in one of these states falls back to the base module's default ('draft')
 rather than leaving an invalid value in the column.
 """
-from odoo import fields, models
+from odoo import api, fields, models
 from odoo.exceptions import UserError
 
 
@@ -42,6 +42,33 @@ class WarrantyClaimConnectExtension(models.Model):
         'closed': 'set default',
     })
 
+    # --- Whose claim it is (E2E-1205 AS-04, product decision 3) ---------------
+    # A dealer may file a claim on a bike another dealer sold (servicing at any
+    # dealer). The claim belongs to the FILING dealer — Elego Connect lists it
+    # under them, the replacement goes to them — so dealer_id (related to the
+    # registration's selling dealer in elegomotors_setup) becomes "the filing
+    # dealer, else the selling dealer". The selling dealer stays on the claim
+    # as information. Claims filed before this (no filing_dealer_id) keep the
+    # selling dealer, exactly as before.
+    filing_dealer_id = fields.Many2one(
+        'res.partner', string='Filed by Dealer', copy=False, index=True,
+        help='The dealer who filed this claim through Elego Connect.',
+    )
+    selling_dealer_id = fields.Many2one(
+        related='registration_id.dealer_id', store=True, string='Sold by Dealer',
+    )
+    dealer_id = fields.Many2one(
+        'res.partner', related=False, compute='_compute_dealer_id', store=True,
+        string='Dealer', index=True,
+        help='The dealer whose claim this is: the dealer who filed it, or the '
+             'selling dealer for a claim filed without one.',
+    )
+
+    @api.depends('filing_dealer_id', 'registration_id.dealer_id')
+    def _compute_dealer_id(self):
+        for rec in self:
+            rec.dealer_id = rec.filing_dealer_id or rec.registration_id.dealer_id
+
     # --- Replacement dispatch — POST /elegomotors/warranty/claims/<n>/dispatch
     dispatch_item = fields.Char(string='Dispatched Item')
     dispatch_serial = fields.Char(string='Dispatched Serial/Lot')
@@ -60,6 +87,10 @@ class WarrantyClaimConnectExtension(models.Model):
     ], copy=False)
     failed_part_action_evidence = fields.Image(max_width=1920, max_height=1920)
     failed_part_action_date = fields.Date()
+    # When the dealer confirmed the replacement arrived. Kept apart from the
+    # state because the two dealer steps after dispatch — confirming receipt
+    # and recording the failed part — may happen in either order (AS-03).
+    delivery_confirmed_date = fields.Datetime(string='Replacement Received', copy=False)
 
     def action_mark_dispatched(self, vals):
         """vals: item, serial, qty, challan_number, transporter, lr_awb_number,
@@ -83,27 +114,68 @@ class WarrantyClaimConnectExtension(models.Model):
                  f'LR/AWB {vals.get("lr_awb_number") or "—"}.',
         )
 
+    # States in which the dealer's two post-dispatch steps can be recorded.
+    _AFTER_DISPATCH = ('dispatched', 'delivered_confirmed', 'failed_part_returned_scrapped')
+
+    def _delivery_confirmed(self):
+        self.ensure_one()
+        return bool(self.delivery_confirmed_date) or self.state == 'delivered_confirmed'
+
+    def _state_after_dealer_steps(self):
+        """dispatched until the replacement is confirmed received; then
+        delivered_confirmed until the failed part is dealt with; then
+        failed_part_returned_scrapped. A part kept at the dealer ('retain',
+        pending Elego's instruction) counts as dealt with, and can still be
+        changed to return or scrap later."""
+        self.ensure_one()
+        if not self._delivery_confirmed():
+            target = 'dispatched'
+        else:
+            target = 'failed_part_returned_scrapped' if self.failed_part_action else 'delivered_confirmed'
+        # Never move backwards: a claim that reached failed_part_returned_scrapped
+        # under the old rule (failed part recorded before receipt) stays there.
+        if self._AFTER_DISPATCH.index(self.state) > self._AFTER_DISPATCH.index(target):
+            return self.state
+        return target
+
     def action_confirm_delivery(self):
         """POST /elegomotors/warranty/claims/<n>/acknowledge-receipt — the
-        dealer confirms the replacement dispatched above physically arrived."""
+        dealer confirms the replacement dispatched above physically arrived.
+        Allowed before or after the failed-part step; confirming twice is a
+        no-op (a retry must not fail)."""
         self.ensure_one()
-        if self.state != 'dispatched':
-            raise UserError('Only a dispatched claim can be marked as delivered.')
-        self.write({'state': 'delivered_confirmed'})
+        if self.state not in self._AFTER_DISPATCH:
+            raise UserError('The replacement has not been dispatched yet.')
+        if self._delivery_confirmed():
+            return
+        self.write({'delivery_confirmed_date': fields.Datetime.now()})
+        self.write({'state': self._state_after_dealer_steps()})
         self.message_post(body='Dealer confirmed receipt of the dispatched replacement.')
 
     def action_record_failed_part_action(self, action, evidence_base64=None):
+        """POST .../failed-part-action — what the dealer did with the failed
+        part: return it to Elego, scrap it (with company approval) or keep it
+        pending instruction. Allowed before or after confirming the
+        replacement. Once returned or scrapped it is final; recording the same
+        action again is a no-op (a retry must not fail)."""
         self.ensure_one()
         if action not in ('return', 'scrap', 'retain'):
             raise UserError('failed_part_action must be one of: return, scrap, retain.')
-        if self.state not in ('dispatched', 'delivered_confirmed'):
-            raise UserError('The failed-part action can only be recorded after dispatch.')
+        if self.state not in self._AFTER_DISPATCH:
+            raise UserError('The replacement has not been dispatched yet.')
+        current = self.failed_part_action
+        if current and current != 'retain':
+            if current == action:
+                if evidence_base64 and not self.failed_part_action_evidence:
+                    self.write({'failed_part_action_evidence': evidence_base64})
+                return
+            raise UserError('What was done with the failed part is already recorded.')
         vals = {
             'failed_part_action': action,
             'failed_part_action_date': fields.Date.today(),
-            'state': 'failed_part_returned_scrapped',
         }
         if evidence_base64:
             vals['failed_part_action_evidence'] = evidence_base64
         self.write(vals)
+        self.write({'state': self._state_after_dealer_steps()})
         self.message_post(body=f'Dealer recorded failed-part action: {action}.')

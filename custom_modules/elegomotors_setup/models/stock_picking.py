@@ -1462,6 +1462,9 @@ class StockPicking(models.Model):
         Outgoing Delivery Change (reduced demand may now already be fully
         met by what's already scanned)."""
         self.ensure_one()
+        if self.state == 'done':
+            self.x_bike_serials_scanned = self._ego_shipped_bikes_all_serialised()
+            return
         bike_tmpls = self.env['mrp.production']._get_ego_templates()
         bike_moves = self.move_ids.filtered(
             lambda m: m.product_id.product_tmpl_id in bike_tmpls and m.state not in ('done', 'cancel')
@@ -1470,6 +1473,62 @@ class StockPicking(models.Model):
             len(m.move_line_ids.filtered(lambda ml: ml.qty_done > 0)) >= max(1, int(m.product_uom_qty))
             for m in bike_moves
         )
+
+    def _ego_shipped_bikes_all_serialised(self):
+        """For a VALIDATED delivery: True when every bike unit that actually
+        left on it carries its own serial line.
+
+        Judged on the done moves, not the original demand. A delivery
+        validated with only some units scanned splits: Odoo completes only
+        the picked (= scanned) lines and moves the unscanned rest to a
+        backorder, so the done moves are exactly what shipped. Judging the
+        original demand instead (as the open-delivery check above does) left
+        a partially validated delivery flagged "not scanned" forever, and its
+        Sales Order could then never be invoiced (Connect E2E D9, SO 682)."""
+        self.ensure_one()
+        bike_tmpls = self.env['mrp.production']._get_ego_templates()
+        done_bike_moves = self.move_ids.filtered(
+            lambda m: m.product_id.product_tmpl_id in bike_tmpls and m.state == 'done'
+        )
+        return bool(done_bike_moves) and all(
+            len(m.move_line_ids.filtered(lambda ml: ml.lot_id and ml.quantity > 0)) >= max(1, int(m.quantity))
+            for m in done_bike_moves
+        )
+
+    def _ego_bike_serials_ok_for_invoice(self):
+        """Invoice gate check for one delivery (sale.order._create_invoices).
+
+        The stored flag, or - for a validated delivery that was split by a
+        backorder before _action_done() below started setting the flag on
+        validation - the units it actually shipped. The backorder-chain
+        condition keeps deliveries validated before bike scanning existed
+        (never split, never scanned) blocked exactly as before."""
+        self.ensure_one()
+        if self.x_bike_serials_scanned:
+            return True
+        return (
+            self.state == 'done'
+            and bool(self.backorder_ids or self.backorder_id)
+            and self._ego_shipped_bikes_all_serialised()
+        )
+
+    def _action_done(self):
+        """Set the scan flag on a delivery validated with only part of its
+        demand scanned. button_validate only lets an outgoing bike delivery
+        through once at least one unit is scanned, and Odoo then ships only
+        the scanned lines (the rest go to a backorder) - so the flag must
+        describe what shipped, not the pre-split demand. Not under sudo:
+        the scan gate is skipped there, so validation proves no scan."""
+        res = super()._action_done()
+        if self.env.su:
+            return res
+        for picking in self.filtered(
+            lambda p: p.picking_type_code == 'outgoing' and p.state == 'done'
+            and not p.x_bike_serials_scanned
+        ):
+            if picking._ego_shipped_bikes_all_serialised():
+                picking.x_bike_serials_scanned = True
+        return res
 
     def _scan_bike_unit(self, barcode):
         """Shared bike-serial scan matching/validation/assignment for an

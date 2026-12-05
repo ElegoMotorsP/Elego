@@ -6,3 +6,4 @@ from . import test_overseas_po
 from . import test_po_tracking_report
 from . import test_so_tracking_report
 from . import test_mo_tracking_report
+from . import test_bike_delivery_invoice_gate

@@ -50,6 +50,8 @@ class ConnectCatalogueApiController(http.Controller):
                 'sku': v.default_code or str(v.id),
                 'dealerPrice': v.list_price,
                 'atpQty': int(v.qty_available),
+                # l10n_in's HSN; False when blank (Connect then keeps its own default).
+                'hsnCode': getattr(v, 'l10n_in_hsn_code', False) or False,
             })
 
         log_connect_call(client.client_id, 'catalogue', '', f'{len(items)} variants')

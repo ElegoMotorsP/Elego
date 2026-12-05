@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- E2E-1205 AS-04: a claim belongs to the dealer who filed it; the dealer
+         who sold the bike is shown alongside, for information. -->
+    <record id="view_warranty_claim_form_connect" model="ir.ui.view">
+        <field name="name">elegomotors.warranty.claim.form.connect</field>
+        <field name="model">elegomotors.warranty.claim</field>
+        <field name="inherit_id" ref="elegomotors_setup.view_warranty_claim_form"/>
+        <field name="arch" type="xml">
+            <field name="dealer_id" position="after">
+                <field name="selling_dealer_id" readonly="1"
+                       invisible="not selling_dealer_id or selling_dealer_id == dealer_id"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="view_warranty_claim_list_connect" model="ir.ui.view">
+        <field name="name">elegomotors.warranty.claim.list.connect</field>
+        <field name="model">elegomotors.warranty.claim</field>
+        <field name="inherit_id" ref="elegomotors_setup.view_warranty_claim_list"/>
+        <field name="arch" type="xml">
+            <field name="dealer_id" position="after">
+                <field name="selling_dealer_id" optional="hide"/>
+            </field>
+        </field>
+    </record>
+</odoo>
