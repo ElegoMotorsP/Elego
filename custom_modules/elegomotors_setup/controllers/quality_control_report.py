@@ -40,12 +40,15 @@ def _write_xlsx(sheet_name, columns, records):
     date_fmt = workbook.add_format({'num_format': 'dd-mm-yyyy', 'border': 1})
     text_fmt = workbook.add_format({'border': 1})
 
-    for col, (title, _getter) in enumerate(columns):
+    sheet.write(0, 0, 'Sr. No.', header_fmt)
+    sheet.set_column(0, 0, 8)
+    for col, (title, _getter) in enumerate(columns, start=1):
         sheet.write(0, col, title, header_fmt)
         sheet.set_column(col, col, 20)
 
     for row, rec in enumerate(records, start=1):
-        for col, (_title, getter) in enumerate(columns):
+        sheet.write(row, 0, row, text_fmt)
+        for col, (_title, getter) in enumerate(columns, start=1):
             value = getter(rec)
             if isinstance(value, datetime.datetime):
                 sheet.write_datetime(row, col, value, date_fmt)
@@ -57,7 +60,7 @@ def _write_xlsx(sheet_name, columns, records):
                 sheet.write(row, col, value or '', text_fmt)
 
     sheet.freeze_panes(1, 0)
-    sheet.autofilter(0, 0, max(len(records), 1), len(columns) - 1)
+    sheet.autofilter(0, 0, max(len(records), 1), len(columns))
     workbook.close()
     output.seek(0)
     return output.getvalue()

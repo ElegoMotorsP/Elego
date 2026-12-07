@@ -73,7 +73,7 @@
             <field name="name">elegomotors.finance.api.log.list</field>
             <field name="model">elegomotors.finance.api.log</field>
             <field name="arch" type="xml">
-                <list create="false" edit="false" delete="false">
+                <list create="false" edit="false" delete="false" js_class="elego_sno_list">
                     <field name="create_date" string="When"/>
                     <field name="client_id"/>
                     <field name="material_code"/>

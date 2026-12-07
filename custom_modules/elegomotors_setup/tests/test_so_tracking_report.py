@@ -3,10 +3,73 @@
 Dispatch -> Invoice, mirroring PO Tracking on the sales side."""
 import base64
 import io
+import re
 import zipfile
+import xml.etree.ElementTree as ET
 
 from odoo import Command
 from odoo.tests.common import TransactionCase, tagged
+
+from ..models.bom_sheet_utils import read_table
+
+_MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+
+
+def _col_letters_to_index(ref):
+    letters = re.match(r'[A-Za-z]+', ref or '')
+    idx = 0
+    for ch in letters.group(0).upper():
+        idx = idx * 26 + (ord(ch) - 64)
+    return idx - 1
+
+
+def _style_of_first_matching_cell(xlsx_bytes, column_index, text):
+    """bold/italic/indent of the first cell in `column_index` (0-based) whose
+    resolved text equals `text` — read straight from the raw worksheet +
+    styles XML (stdlib only: zipfile + ElementTree), the same approach
+    bom_sheet_utils.py uses to read a BOM sheet back, since neither xlrd nor
+    openpyxl is guaranteed to be on an Odoo.sh container."""
+    zf = zipfile.ZipFile(io.BytesIO(xlsx_bytes))
+    strings = []
+    try:
+        root = ET.fromstring(zf.read('xl/sharedStrings.xml'))
+        for si in root.findall(_MAIN + 'si'):
+            strings.append(''.join(t.text or '' for t in si.iter(_MAIN + 't')))
+    except KeyError:
+        pass
+
+    sheet_root = ET.fromstring(zf.read('xl/worksheets/sheet1.xml'))
+    target_s = None
+    for row in sheet_root.iter(_MAIN + 'row'):
+        for c in row.findall(_MAIN + 'c'):
+            if _col_letters_to_index(c.get('r')) != column_index:
+                continue
+            v = c.find(_MAIN + 'v')
+            if v is None or v.text is None:
+                continue
+            value = strings[int(v.text)] if c.get('t') == 's' else v.text
+            if value == text:
+                target_s = int(c.get('s', 0))
+                break
+        if target_s is not None:
+            break
+    if target_s is None:
+        raise AssertionError('cell with text %r not found in column %s' % (text, column_index))
+
+    styles_root = ET.fromstring(zf.read('xl/styles.xml'))
+    fonts = [
+        {'bold': f.find(_MAIN + 'b') is not None, 'italic': f.find(_MAIN + 'i') is not None}
+        for f in styles_root.find(_MAIN + 'fonts')
+    ]
+    xfs = []
+    for xf in styles_root.find(_MAIN + 'cellXfs'):
+        alignment = xf.find(_MAIN + 'alignment')
+        xfs.append({
+            'font_id': int(xf.get('fontId', 0)),
+            'indent': int(alignment.get('indent', 0)) if alignment is not None else 0,
+        })
+    font = fonts[xfs[target_s]['font_id']]
+    return {'bold': font['bold'], 'italic': font['italic'], 'indent': xfs[target_s]['indent']}
 
 
 @tagged('post_install', '-at_install')
@@ -124,3 +187,169 @@ class TestSoTrackingReport(TransactionCase):
         for expected in ('Quotation No.', 'Customer', 'Product Name', 'Current Stage',
                           order.x_trk_quotation_no, self.product.name):
             self.assertIn(expected, text)
+
+
+@tagged('post_install', '-at_install')
+class TestSoTrackingExportGrouping(TransactionCase):
+    """The Excel's visual grouping of a scooter with its own combo battery/
+    charger (task: 'Improve Sales Order Tracking Excel Report – Product
+    Grouping & Display'). Grouping is never guessed from a product's name
+    or category — only from the two fields the rest of the codebase
+    already uses for exactly this relationship (see _row_kind() in
+    so_tracking_export.py): x_is_ego_bike on the product template (is this
+    line a scooter at all), and x_is_combo_item on the line itself (set by
+    the "Add Bike Combo" wizard — combo_price.py — only on a battery/
+    charger added alongside a bike, never on one sold standalone)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        env = cls.env
+        cls.customer = env['res.partner'].create({'name': 'ZZ Test Grouping Customer'})
+        cls.bike_one = env['product.product'].create({
+            'name': 'ZZ Test Bike One', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'x_is_ego_bike': True, 'x_serial_prefix': 'ZZT1', 'list_price': 1000.0,
+        })
+        cls.battery_one = env['product.product'].create({
+            'name': 'ZZ Test Battery One', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'list_price': 50.0,
+        })
+        cls.charger_one = env['product.product'].create({
+            'name': 'ZZ Test Charger One', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'list_price': 20.0,
+        })
+        cls.bike_two = env['product.product'].create({
+            'name': 'ZZ Test Bike Two', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'x_is_ego_bike': True, 'x_serial_prefix': 'ZZT2', 'list_price': 1200.0,
+        })
+        cls.battery_two = env['product.product'].create({
+            'name': 'ZZ Test Battery Two', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'list_price': 60.0,
+        })
+        cls.charger_two = env['product.product'].create({
+            'name': 'ZZ Test Charger Two', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'list_price': 25.0,
+        })
+        # Name deliberately echoes a real combo battery ("Battery Pack...")
+        # to prove the row is told apart by x_is_combo_item, never by its
+        # name looking like a battery — the task's explicit warning
+        # ("Do not associate products based only on their product category
+        # or name").
+        cls.standalone_battery = env['product.product'].create({
+            'name': 'ZZ Test Standalone Battery Pack', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'list_price': 55.0,
+        })
+
+    def _mixed_order(self):
+        return self.env['sale.order'].create({
+            'partner_id': self.customer.id,
+            'x_actual_salesperson': 'priyanka_sutar',
+            'order_line': [
+                Command.create({'product_id': self.bike_one.id, 'product_uom_qty': 1,
+                                 'price_unit': 1000.0, 'sequence': 10}),
+                Command.create({'product_id': self.battery_one.id, 'product_uom_qty': 1,
+                                 'price_unit': 0.0, 'sequence': 11, 'x_is_combo_item': True}),
+                Command.create({'product_id': self.charger_one.id, 'product_uom_qty': 1,
+                                 'price_unit': 0.0, 'sequence': 12, 'x_is_combo_item': True}),
+                Command.create({'product_id': self.bike_two.id, 'product_uom_qty': 2,
+                                 'price_unit': 1200.0, 'sequence': 20}),
+                Command.create({'product_id': self.battery_two.id, 'product_uom_qty': 2,
+                                 'price_unit': 0.0, 'sequence': 21, 'x_is_combo_item': True}),
+                Command.create({'product_id': self.charger_two.id, 'product_uom_qty': 2,
+                                 'price_unit': 0.0, 'sequence': 22, 'x_is_combo_item': True}),
+                Command.create({'product_id': self.standalone_battery.id, 'product_uom_qty': 3,
+                                 'price_unit': 55.0, 'sequence': 30}),
+            ],
+        })
+
+    def _export_xlsx(self, order):
+        wizard = self.env['elegomotors.so.tracking.export'].create(
+            {'line_ids': [Command.set(order.order_line.ids)]})
+        action = wizard.action_download()
+        attachment = self.env['ir.attachment'].browse(
+            int(action['url'].split('/web/content/')[1].split('?')[0]))
+        return base64.b64decode(attachment.datas)
+
+    def _grid(self, xlsx_bytes):
+        grid = read_table(xlsx_bytes)
+        header = grid[0]
+        col = {name: idx for idx, name in enumerate(header)}
+        rows = [r for r in grid[1:] if r]
+        return col, rows
+
+    def test_rows_stay_in_creation_order_scooter_then_its_own_combo(self):
+        order = self._mixed_order()
+        col, rows = self._grid(self._export_xlsx(order))
+        names = [row[col['Product Name']] for row in rows]
+        self.assertEqual(names, [
+            'ZZ Test Bike One', 'ZZ Test Battery One', 'ZZ Test Charger One',
+            'ZZ Test Bike Two', 'ZZ Test Battery Two', 'ZZ Test Charger Two',
+            'ZZ Test Standalone Battery Pack',
+        ], "each scooter is immediately followed by its own combo battery/charger, "
+           "in Sales Order line order — never resorted by product name/category")
+
+    def test_multiple_scooters_each_keep_their_own_battery_and_charger_qty(self):
+        order = self._mixed_order()
+        col, rows = self._grid(self._export_xlsx(order))
+        by_name = {row[col['Product Name']]: row for row in rows}
+        self.assertEqual(by_name['ZZ Test Bike One'][col['Ordered Qty']], 1.0)
+        self.assertEqual(by_name['ZZ Test Battery One'][col['Ordered Qty']], 1.0)
+        self.assertEqual(by_name['ZZ Test Charger One'][col['Ordered Qty']], 1.0)
+        self.assertEqual(by_name['ZZ Test Bike Two'][col['Ordered Qty']], 2.0)
+        self.assertEqual(by_name['ZZ Test Battery Two'][col['Ordered Qty']], 2.0)
+        self.assertEqual(by_name['ZZ Test Charger Two'][col['Ordered Qty']], 2.0)
+
+    def test_combo_battery_and_charger_blank_model_and_colour(self):
+        order = self._mixed_order()
+        col, rows = self._grid(self._export_xlsx(order))
+        by_name = {row[col['Product Name']]: row for row in rows}
+        for name in ('ZZ Test Battery One', 'ZZ Test Charger One',
+                     'ZZ Test Battery Two', 'ZZ Test Charger Two'):
+            row = by_name[name]
+            self.assertFalse(row[col['Model']], '%s: Model is the scooter\'s, blank on its own row' % name)
+            self.assertFalse(row[col['Colour']], '%s: Colour is the scooter\'s, blank on its own row' % name)
+
+    def test_scooter_row_keeps_its_own_model(self):
+        order = self._mixed_order()
+        col, rows = self._grid(self._export_xlsx(order))
+        by_name = {row[col['Product Name']]: row for row in rows}
+        self.assertEqual(by_name['ZZ Test Bike One'][col['Model']], 'ZZ Test Bike One')
+        self.assertEqual(by_name['ZZ Test Bike Two'][col['Model']], 'ZZ Test Bike Two')
+
+    def test_standalone_product_keeps_its_quantity_and_is_not_blanked(self):
+        """Not added via the combo wizard (x_is_combo_item=False), despite a
+        name that echoes a real combo battery — must read as a normal row,
+        not folded under either scooter, and not blanked like a real combo
+        child's Model/Colour cells."""
+        order = self._mixed_order()
+        col, rows = self._grid(self._export_xlsx(order))
+        by_name = {row[col['Product Name']]: row for row in rows}
+        row = by_name['ZZ Test Standalone Battery Pack']
+        self.assertEqual(row[col['Ordered Qty']], 3.0)
+        self.assertEqual(row[col['Model']], 'ZZ Test Standalone Battery Pack')
+
+    def test_scooter_row_is_bold_and_not_indented(self):
+        order = self._mixed_order()
+        style = _style_of_first_matching_cell(self._export_xlsx(order), 13, 'ZZ Test Bike Two')
+        self.assertTrue(style['bold'], 'the scooter is the primary, visually prominent row')
+        self.assertFalse(style['indent'])
+
+    def test_combo_child_is_indented_or_italic_and_never_bold(self):
+        order = self._mixed_order()
+        xlsx_bytes = self._export_xlsx(order)
+        for name in ('ZZ Test Battery Two', 'ZZ Test Charger Two'):
+            style = _style_of_first_matching_cell(xlsx_bytes, 13, name)
+            self.assertFalse(style['bold'], '%s: a combo accessory is not bold — only the scooter is' % name)
+            self.assertTrue(style['italic'] or style['indent'],
+                             '%s: a combo accessory reads as a sub-item of its scooter' % name)
+
+    def test_standalone_product_is_plain_not_bold_not_indented(self):
+        """Guards against a name-based shortcut: this product's name looks
+        exactly like a combo battery's, but it must render as an ordinary
+        row, matching any other independently sold product."""
+        order = self._mixed_order()
+        style = _style_of_first_matching_cell(
+            self._export_xlsx(order), 13, 'ZZ Test Standalone Battery Pack')
+        self.assertFalse(style['bold'])
+        self.assertFalse(style['italic'])
+        self.assertFalse(style['indent'])

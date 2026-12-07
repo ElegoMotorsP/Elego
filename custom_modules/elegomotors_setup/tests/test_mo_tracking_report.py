@@ -18,6 +18,8 @@ import zipfile
 from odoo import Command
 from odoo.tests.common import TransactionCase, tagged
 
+from ..models.bom_sheet_utils import read_table
+
 
 @tagged('post_install', '-at_install')
 class TestMoTrackingReport(TransactionCase):
@@ -118,3 +120,18 @@ class TestMoTrackingReport(TransactionCase):
         text = book.read('xl/sharedStrings.xml').decode()
         for expected in ('MO No.', 'Qty To Produce', 'Current Stage', mo.name):
             self.assertIn(expected, text)
+
+    def test_sr_no_is_first_column_and_sequential(self):
+        mo1 = self._mo(2)
+        mo2 = self._mo(3)
+        wizard = self.env['elegomotors.mo.tracking.export'].create(
+            {'production_ids': [Command.set((mo1 | mo2).ids)]})
+        content = base64.b64decode(self.env['ir.attachment'].browse(
+            int(wizard.action_download()['url'].split('/web/content/')[1].split('?')[0])).datas)
+        grid = read_table(content)
+        header = grid[0]
+        self.assertEqual(header[0], 'Sr. No.')
+        self.assertEqual(header[1], 'MO No.', 'every other column just shifted right by one')
+        data_rows = [r for r in grid[1:] if r]
+        self.assertEqual(len(data_rows), 2)
+        self.assertEqual([r[0] for r in data_rows], [1.0, 2.0])

@@ -37,6 +37,31 @@ NUM = '#,##0.00'
 DATE = 'dd/mm/yyyy'
 
 
+def _row_kind(line):
+    """How this Sales Order line should read in the Excel: 'scooter' (the
+    bike itself — the primary row a battery/charger is handed over with),
+    'combo_child' (a battery/charger added alongside a bike by "Add Bike
+    Combo", x_is_combo_item=True — shown indented under that bike), or
+    'normal' (anything else, including a battery/charger sold on its own —
+    never grouped just because of its name or category).
+
+    Both signals are the SAME ones the quotation PDF (report_saleorder.xml)
+    and tax invoice PDF (report_invoice.xml) already use to fold a combo
+    accessory under its bike, and _combo_accessory_moves() in
+    stock_picking.py uses to ship it with the right delivery: x_is_ego_bike
+    on the product template (is this product a scooter at all) and
+    x_is_combo_item on the line (was this added by the combo wizard, right
+    after its own bike line, rather than sold standalone). A line is never
+    both, so order doesn't matter here — but x_is_combo_item is checked
+    first since that's the rarer, more specific signal.
+    """
+    if line.x_is_combo_item:
+        return 'combo_child'
+    if line.product_id.product_tmpl_id.x_is_ego_bike:
+        return 'scooter'
+    return 'normal'
+
+
 class SoTrackingExport(models.TransientModel):
     _name = 'elegomotors.so.tracking.export'
     _description = 'SO Tracking: download the client Excel'
@@ -82,7 +107,15 @@ class SoTrackingExport(models.TransientModel):
         lines = lines._trk_reportable()
         if not self.include_cancelled:
             lines = lines.filtered(lambda l: l.order_id.state != 'cancel')
-        return lines.sorted(lambda l: (l.order_id.name, l.id))
+        # (sequence, id), not just id: a combo's battery/charger lines are
+        # created immediately after their own bike line (combo_price.py's
+        # action_add_combo), so creation order already keeps each group
+        # together — sequence is the tie-break that still honours it if
+        # someone later drags rows to reorder the Sales Order, which plain
+        # id order wouldn't. This is what keeps a bike and its own
+        # battery/charger adjacent in the sheet for the grouped display in
+        # _build_xlsx() below.
+        return lines.sorted(lambda l: (l.order_id.name, l.sequence, l.id))
 
     def _build_xlsx(self, lines):
         if xlsxwriter is None:
@@ -96,6 +129,14 @@ class SoTrackingExport(models.TransientModel):
         cell_text = book.add_format({'border': 1})
         cell_num = book.add_format({'border': 1, 'num_format': NUM})
         cell_date = book.add_format({'border': 1, 'num_format': DATE})
+        # Product Name formats for the three row kinds _row_kind() tells
+        # apart — the scooter is the prominent row a battery/charger is
+        # handed over with, bold; a combo accessory reads as a sub-item of
+        # that row, indented and smaller; anything sold on its own (a bike
+        # with no combo, or a standalone battery/charger) is unchanged.
+        cell_scooter_name = book.add_format({'border': 1, 'bold': True})
+        cell_combo_child_name = book.add_format({
+            'border': 1, 'italic': True, 'font_size': 9, 'font_color': '#555555', 'indent': 1})
 
         for col, (title, width) in enumerate(COLUMNS):
             sheet.write(0, col, title, head)
@@ -128,9 +169,22 @@ class SoTrackingExport(models.TransientModel):
             write_date(row, 10, line.x_trk_approval_date)
             sheet.write(row, 11, line.x_trk_customer_po_ref or '', cell_text)
             sheet.write(row, 12, line.x_trk_product_code or '', cell_text)
-            sheet.write(row, 13, line.product_id.name or '', cell_text)
-            sheet.write(row, 14, line.x_report_bike_tmpl_id.name or '', cell_text)
-            sheet.write(row, 15, line.x_trk_colour or '', cell_text)
+            kind = _row_kind(line)
+            name_format = {
+                'scooter': cell_scooter_name, 'combo_child': cell_combo_child_name,
+            }.get(kind, cell_text)
+            sheet.write(row, 13, line.product_id.name or '', name_format)
+            # Model/Colour describe the SCOOTER a combo accessory ships
+            # with, not the accessory itself — blank here (not on the
+            # stored field, only in this cell) so Store reads "this battery
+            # belongs to the bike above it" instead of the battery's own
+            # template name repeating next to the indented description.
+            if kind == 'combo_child':
+                sheet.write(row, 14, '', cell_text)
+                sheet.write(row, 15, '', cell_text)
+            else:
+                sheet.write(row, 14, line.x_report_bike_tmpl_id.name or '', cell_text)
+                sheet.write(row, 15, line.x_trk_colour or '', cell_text)
             sheet.write(row, 16, line.product_uom.name or '', cell_text)
             sheet.write_number(row, 17, line.product_uom_qty, cell_num)
             sheet.write_number(row, 18, line.x_trk_gross_delivered_qty, cell_num)
