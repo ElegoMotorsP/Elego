@@ -208,7 +208,7 @@ class TestSoTrackingExportGrouping(TransactionCase):
         cls.customer = env['res.partner'].create({'name': 'ZZ Test Grouping Customer'})
         cls.bike_one = env['product.product'].create({
             'name': 'ZZ Test Bike One', 'type': 'consu', 'is_storable': True,
-            'sale_ok': True, 'x_is_ego_bike': True, 'list_price': 1000.0,
+            'sale_ok': True, 'x_is_ego_bike': True, 'x_serial_prefix': 'ZZT1', 'list_price': 1000.0,
         })
         cls.battery_one = env['product.product'].create({
             'name': 'ZZ Test Battery One', 'type': 'consu', 'is_storable': True,
@@ -220,7 +220,7 @@ class TestSoTrackingExportGrouping(TransactionCase):
         })
         cls.bike_two = env['product.product'].create({
             'name': 'ZZ Test Bike Two', 'type': 'consu', 'is_storable': True,
-            'sale_ok': True, 'x_is_ego_bike': True, 'list_price': 1200.0,
+            'sale_ok': True, 'x_is_ego_bike': True, 'x_serial_prefix': 'ZZT2', 'list_price': 1200.0,
         })
         cls.battery_two = env['product.product'].create({
             'name': 'ZZ Test Battery Two', 'type': 'consu', 'is_storable': True,
