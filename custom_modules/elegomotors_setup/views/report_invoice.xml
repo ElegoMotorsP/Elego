@@ -93,11 +93,16 @@
                             <td style="padding:1px 0;"><strong>Invoice Date</strong></td>
                             <td style="padding:1px 0;">: <t t-esc="o.invoice_date.strftime('%d-%b-%Y') if o.invoice_date else ''"/></td>
                         </tr>
+                        <t t-set="_so" t-value="env['sale.order'].sudo().search([('name', '=', o.invoice_origin)], limit=1) if o.invoice_origin else None"/>
+                        <!-- The customer's own PO reference: the invoice's ref,
+                             which Odoo copies from the SO's client_order_ref
+                             (Elego Connect sends the dealer PO number there).
+                             Not payment_reference: Odoo fills that with the
+                             invoice's own number when it is posted. -->
                         <tr>
                             <td style="padding:1px 0;"><strong>Cust PO No. &amp; Date</strong></td>
-                            <td style="padding:1px 0;">: <t t-esc="o.payment_reference or ''"/></td>
+                            <td style="padding:1px 0;">: <t t-esc="o.ref or (_so.client_order_ref if _so else '') or ''"/></td>
                         </tr>
-                        <t t-set="_so" t-value="env['sale.order'].sudo().search([('name', '=', o.invoice_origin)], limit=1) if o.invoice_origin else None"/>
                         <tr>
                             <td style="padding:1px 0;"><strong>Quotation No.</strong></td>
                             <td style="padding:1px 0;">: <t t-esc="(_so.x_quotation_number if _so and _so.x_quotation_number else o.invoice_origin) or ''"/></td>

@@ -122,6 +122,7 @@ class CkdReconciliation(models.TransientModel):
                 totals['landed'] += landed
 
         vals_list = []
+        short_parts = []  # (name, qty) — surfaced in the status banner, not just the Note column
         rounding = company.currency_id.rounding
         for pid in product_order:
             entry = by_product[pid]
@@ -131,6 +132,7 @@ class CkdReconciliation(models.TransientModel):
             notes = []
             if float_compare(qty_diff, 0.0, precision_rounding=part_rounding) < 0:
                 notes.append(_('Short by %s', abs(qty_diff)))
+                short_parts.append((self.env['product.product'].browse(pid).display_name, abs(qty_diff)))
             elif float_compare(qty_diff, 0.0, precision_rounding=part_rounding) > 0:
                 notes.append(_('Over-received by %s', qty_diff))
             if abs(diff) > max(rounding * max(len(entry['kits']), 1), 1.0):
@@ -149,6 +151,10 @@ class CkdReconciliation(models.TransientModel):
                 'landed_value': entry['landed_value'],
                 'note': '; '.join(notes) or 'OK',
             })
+        # Quantity problems (what still needs a GRN) float to the top, ahead of
+        # the far more numerous value-only mismatches — 2 short parts should
+        # not need scrolling past 125 "value differs" rows to find.
+        vals_list.sort(key=lambda v: 0 if ('Short by' in v['note'] or 'Over-received' in v['note']) else 1)
         Line.create(vals_list)
 
         boes = self.env['elegomotors.bill.of.entry'].search([
@@ -161,6 +167,11 @@ class CkdReconciliation(models.TransientModel):
         if not vals_list:
             status.append(_('No CKD kit on this order.'))
         else:
+            if short_parts:
+                status.append(_(
+                    'Still short: %s.',
+                    ', '.join('%s (%s)' % (name, qty) for name, qty in short_parts),
+                ))
             if any(l['note'] != 'OK' for l in vals_list):
                 status.append(_('Check the lines marked in the Note column.'))
             if not float_is_zero(landed_diff, precision_rounding=rounding) and boes:

@@ -488,7 +488,9 @@ class WarrantyClaim(models.Model):
         product = self.env.ref('elegomotors_setup.product_pi_section_header')
         move = self.env['account.move'].create({
             'move_type': 'out_invoice',
-            'partner_id': self.registration_id.dealer_id.id,
+            # The claim's dealer: the one the replacement went to (elego_connect
+            # makes that the filing dealer; otherwise it is the selling dealer).
+            'partner_id': self.dealer_id.id,
             'invoice_origin': self.claim_number,
             'invoice_line_ids': [(0, 0, {
                 'product_id': product.id,

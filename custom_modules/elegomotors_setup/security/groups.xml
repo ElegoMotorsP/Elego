@@ -206,6 +206,18 @@
             <field name="name">Inventory: Cancel Transfers</field>
         </record>
 
+        <!--
+            group_ckd_threshold_editor
+                Who may edit a CKD kit's "Received Threshold (%)" (mrp.bom,
+                models/ckd_kit.py) — the tolerance that lets a kit with a
+                short part still count as fully received once its cost-share-
+                weighted average clears the %. Members: Admin only. Manohar
+                can give it to anyone else from Settings > Access Matrix.
+        -->
+        <record id="group_ckd_threshold_editor" model="res.groups">
+            <field name="name">Purchase: Edit CKD Received Threshold</field>
+        </record>
+
         <!-- QC Routing Wizard access: all internal users may open it;
              button_validate() already restricts who reaches the wizard. -->
         <record id="access_stock_picking_qc_wizard_all" model="ir.model.access">

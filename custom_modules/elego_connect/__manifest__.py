@@ -1,6 +1,6 @@
 {
     'name': 'Elego Connect',
-    'version': '18.0.1.2.0',
+    'version': '18.0.1.3.0',
     'category': 'Manufacturing',
     'summary': 'API integration layer for the Elego Connect app (Dealer/Customer/HQ)',
     'description': """
@@ -51,6 +51,7 @@
         'views/connect_api_client_views.xml',
         'views/connect_menu.xml',
         'views/delivery_estimate_views.xml',
+        'views/warranty_claim_views.xml',
     ],
     'installable': True,
     'application': False,

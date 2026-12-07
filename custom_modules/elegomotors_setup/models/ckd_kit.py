@@ -51,6 +51,28 @@ class MrpBomCkd(models.Model):
         'res.users', string='Approved By', copy=False, readonly=True)
     x_cost_share_approved_on = fields.Datetime(
         string='Approved On', copy=False, readonly=True)
+    x_ckd_received_threshold = fields.Float(
+        string='Received Threshold (%)', default=100.0, digits=(5, 2),
+        help='A kit line counts as fully received once its parts\' cost-share-'
+             'weighted average received % clears this threshold, even if the '
+             'scarcest single part is still short — e.g. 49 of 50 parts in full '
+             'and one small-cost-share part missing still passes at 85%. Leave '
+             'at 100 to keep the strict rule (every part must be completely in). '
+             'Editable only by whoever holds "Edit CKD Received Threshold" '
+             '(Settings > Access Matrix).',
+    )
+    x_ckd_can_edit_threshold = fields.Boolean(
+        compute='_compute_x_ckd_can_edit_threshold',
+        help='Visible to everyone; only true for holders of "Edit CKD Received '
+             'Threshold" — drives whether the "Set Received Threshold" button '
+             'shows on the form. The real enforcement is on the button\'s own '
+             'action and on write().',
+    )
+
+    def _compute_x_ckd_can_edit_threshold(self):
+        can_edit = self._ckd_user_can_edit_threshold()
+        for bom in self:
+            bom.x_ckd_can_edit_threshold = can_edit
 
     @api.depends('bom_line_ids.cost_share')
     def _compute_x_cost_share_total(self):
@@ -76,6 +98,75 @@ class MrpBomCkd(models.Model):
     def _ckd_user_can_approve(self):
         user = self.env.user
         return self.env.su or any(user.has_group(g) for g in APPROVER_GROUPS)
+
+    def _ckd_user_can_edit_threshold(self):
+        return self.env.su or self.env.user.has_group('elegomotors_setup.group_ckd_threshold_editor')
+
+    @api.constrains('x_ckd_received_threshold')
+    def _ckd_check_received_threshold(self):
+        for bom in self:
+            if not (0.0 < bom.x_ckd_received_threshold <= 100.0):
+                raise UserError(_('Received Threshold (%%) must be more than 0 and at most 100.'))
+
+    def write(self, vals):
+        if 'x_ckd_received_threshold' in vals and not self._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        res = super().write(vals)
+        if 'x_ckd_received_threshold' in vals:
+            self._ckd_refresh_threshold_dependents()
+        return res
+
+    def _ckd_refresh_threshold_dependents(self):
+        """x_ckd_received_threshold has no declarable @api.depends path into
+        purchase.order.line / purchase.order — the kit BoM is found by
+        _bom_find() (a search), not a stored relation — so a changed
+        threshold would otherwise sit unused until some unrelated write on
+        one of the PO's own receipts happened to trigger a recompute. Force
+        one now, on every open PO that actually uses this BoM as a CKD kit,
+        so lowering the threshold to unstick a specific stuck receipt takes
+        effect immediately."""
+        Line = self.env['purchase.order.line'].sudo()
+        products = self.env['product.product'].search([
+            '|', ('product_tmpl_id', 'in', self.product_tmpl_id.ids), ('id', 'in', self.product_id.ids),
+        ])
+        if not products:
+            return
+        lines = Line.search([
+            ('order_id.state', 'in', ('purchase', 'done')), ('product_id', 'in', products.ids),
+        ]).filtered(lambda l: l._ckd_kit_bom() in self)
+        if not lines:
+            return
+        self.env.add_to_compute(Line._fields['qty_received'], lines)
+        self.env.add_to_compute(self.env['purchase.order']._fields['x_trk_received_qty'], lines.order_id)
+
+    def action_open_ckd_threshold_wizard(self):
+        """Received Threshold (%) is edited through this wizard, not directly
+        on the BoM form — a user holding only "Edit CKD Received Threshold"
+        (e.g. Purchase, with no Manufacturing access at all) would otherwise
+        find every field on this form rendered read-only, since Odoo's form
+        view turns a whole record read-only once the acting user lacks plain
+        write access to mrp.bom, regardless of any field's own readonly
+        expression. The wizard's own action write()s with sudo() instead,
+        the same way action_approve_cost_share does."""
+        self.ensure_one()
+        if not self._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        wizard = self.env['elegomotors.ckd.threshold.wizard'].create({
+            'bom_id': self.id,
+            'threshold': self.x_ckd_received_threshold,
+        })
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Set Received Threshold — %s', self.product_tmpl_id.display_name),
+            'res_model': 'elegomotors.ckd.threshold.wizard',
+            'res_id': wizard.id,
+            'view_mode': 'form',
+            'target': 'new',
+        }
 
     def action_approve_cost_share(self):
         if not self._ckd_user_can_approve():
@@ -137,6 +228,28 @@ class MrpBomCkd(models.Model):
                 'It must be approved again before the kit can go on a new PO. '
                 'Purchase Orders already confirmed keep the allocation they were frozen with.',
                 v=bom.x_cost_share_version, why=reason))
+
+
+class CkdThresholdWizard(models.TransientModel):
+    """Set a kit's Received Threshold (%) — a dedicated wizard instead of
+    editing the field on the BoM form directly, so a Purchase-only holder of
+    "Edit CKD Received Threshold" (no Manufacturing access) isn't blocked by
+    mrp.bom's own form-wide readonly fallback for users without plain write
+    access to the model."""
+    _name = 'elegomotors.ckd.threshold.wizard'
+    _description = 'Set CKD Kit Received Threshold'
+
+    bom_id = fields.Many2one('mrp.bom', required=True, readonly=True)
+    threshold = fields.Float(string='Received Threshold (%)', required=True, digits=(5, 2))
+
+    def action_confirm(self):
+        self.ensure_one()
+        if not self.bom_id._ckd_user_can_edit_threshold():
+            raise AccessError(_(
+                'Only a holder of "Edit CKD Received Threshold" (Settings > Access Matrix) '
+                'can change the Received Threshold (%).'))
+        self.bom_id.sudo().write({'x_ckd_received_threshold': self.threshold})
+        return {'type': 'ir.actions.act_window_close'}
 
 
 class ProductTemplateCkd(models.Model):
@@ -314,17 +427,79 @@ class PurchaseOrderLineCkd(models.Model):
         order = self.order_id
         return order._trk_kit_figures(self, order._trk_gate_entry_type(), bom)[0]
 
+    def _ckd_kit_fully_received(self):
+        """True once every part of this CKD kit line has nothing left to
+        receive — the real, physical completeness, unaffected by the kit
+        BoM's Received Threshold (%). qty_received can read "fully received"
+        once the threshold is cleared even with a part still short (that is
+        the point of the threshold); x_receipt_complete must not agree, or
+        the PO would vanish from the GRN picker's Source PO dropdown
+        (domain: x_receipt_complete = False) with the shortfall never
+        receivable again."""
+        self.ensure_one()
+        bom = self._ckd_kit_bom()
+        if not bom:
+            return True
+        return all(
+            float_compare(
+                self._ckd_part_to_receive(bl), 0.0, precision_rounding=bl.product_uom_id.rounding,
+            ) <= 0
+            for bl in bom.bom_line_ids
+        )
+
 
 class PurchaseOrderCkd(models.Model):
     _inherit = 'purchase.order'
 
     x_has_ckd_kit = fields.Boolean(
         string='Has CKD Kit', compute='_compute_x_has_ckd_kit')
+    x_ckd_short_parts_message = fields.Char(
+        compute='_compute_x_ckd_short_parts_message',
+        help='Which CKD kit parts on this PO still have something left to '
+             'receive, right on the PO form — not only in CKD Reconciliation. '
+             'Blank once every part has genuinely arrived (independent of any '
+             "kit's Received Threshold, which only affects billing).",
+    )
 
     @api.depends('order_line.product_id')
     def _compute_x_has_ckd_kit(self):
         for po in self:
             po.x_has_ckd_kit = bool(po._ckd_kit_lines())
+
+    @api.depends(
+        'state',
+        'order_line.move_ids.state', 'order_line.move_ids.quantity',
+        'order_line.move_ids.bom_line_id', 'order_line.move_ids.location_id',
+    )
+    def _compute_x_ckd_short_parts_message(self):
+        for po in self:
+            po.x_ckd_short_parts_message = False
+            if po.state not in ('purchase', 'done'):
+                continue  # an RFQ hasn't been received at all yet — nothing to flag
+            short = {}  # product -> total still owed, summed across every kit line sharing it
+            total_received = 0.0
+            for line in po._ckd_kit_lines():
+                bom = line._ckd_kit_bom()
+                for bom_line in bom.bom_line_ids:
+                    received = sum(
+                        move.product_uom._compute_quantity(move.quantity, bom_line.product_uom_id)
+                        for move in line.move_ids
+                        if move.state == 'done' and move.bom_line_id == bom_line
+                        and move.location_id.usage == 'supplier'
+                    )
+                    total_received += received
+                    remaining = line._ckd_part_to_receive(bom_line)
+                    if float_compare(remaining, 0.0, precision_rounding=bom_line.product_uom_id.rounding) > 0:
+                        short[bom_line.product_id] = short.get(bom_line.product_id, 0.0) + remaining
+            if not short or float_is_zero(total_received, precision_digits=4):
+                # Nothing short, or nothing received at all yet — a kit nobody
+                # has started receiving is just "awaiting delivery", not an
+                # exception worth a warning banner.
+                continue
+            parts = sorted(short.items(), key=lambda kv: kv[0].display_name)
+            shown = ', '.join('%s (%s)' % (product.display_name, qty) for product, qty in parts[:6])
+            more = _(' … and %s more', len(parts) - 6) if len(parts) > 6 else ''
+            po.x_ckd_short_parts_message = _('Still short: %s%s.', shown, more)
 
     def _ckd_kit_lines(self):
         """PO lines whose product is a CKD kit. One BoM lookup per order, and
@@ -343,6 +518,26 @@ class PurchaseOrderCkd(models.Model):
                 if bom and bom.x_is_ckd_kit:
                     lines |= line
         return lines
+
+    # x_receipt_complete (purchase_order.py) drives the Source PO dropdown's
+    # domain on a new GRN (x_receipt_complete = False) — a PO must stay there
+    # until every part has genuinely arrived. Its base compute reads
+    # order_line.qty_received, which for a CKD kit line can say "fully
+    # received" once the Received Threshold (%) is cleared even with a part
+    # still short (see x_ckd_kit_qty_received / x_ckd_received_threshold) —
+    # exactly the case where a follow-up GRN is still needed. Re-check CKD
+    # kit lines against the real per-part remaining instead.
+    @api.depends(
+        'order_line.qty_received', 'order_line.product_qty', 'state',
+        'order_line.move_ids.state', 'order_line.move_ids.quantity',
+        'order_line.move_ids.bom_line_id', 'order_line.move_ids.location_id',
+    )
+    def _compute_x_receipt_complete(self):
+        super()._compute_x_receipt_complete()
+        for po in self:
+            kit_lines = po._ckd_kit_lines()
+            if kit_lines and not all(line._ckd_kit_fully_received() for line in kit_lines):
+                po.x_receipt_complete = False
 
     def button_confirm(self):
         for po in self:
