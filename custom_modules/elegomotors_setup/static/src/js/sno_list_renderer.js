@@ -25,6 +25,9 @@ import { ListRenderer } from '@web/views/list/list_renderer';
  * counter running across every group (which would jump around as groups
  * expand/collapse).
  */
+const EGO_SNO_MIN_WIDTH = 36;
+const EGO_SNO_MAX_WIDTH = 160;
+
 class ElegoSnoListRenderer extends ListRenderer {
     static template = 'elegomotors_setup.ListRenderer';
     static recordRowTemplate = 'elegomotors_setup.ListRenderer.RecordRow';
@@ -35,6 +38,41 @@ class ElegoSnoListRenderer extends ListRenderer {
     // covers all of them instead of patching each of those templates.
     get nbCols() {
         return super.nbCols + 1;
+    }
+
+    // Drag-to-resize for the S.No. column only — deliberately NOT wired
+    // into web.ListRenderer's own useMagicColumnWidths (column_width_hook.js):
+    // that system redistributes width across every OTHER column too (it
+    // tracks them by the view's real columns list, which S.No. was never
+    // part of), so hooking a synthetic column into it risks fighting the
+    // native resize math for the columns a user actually cares about.
+    // Setting the header's own style.width directly is exactly how that
+    // native hook applies its own result (column_width_hook.js's
+    // forceColumnWidths/resizeHeader), so a plain table (no table-layout:
+    // fixed override here) already honours it for every row in the column,
+    // with no need to touch each <td> individually. Width isn't persisted
+    // across reloads — a session-only convenience, not a saved preference.
+    onStartEgoSnoResize(ev) {
+        const th = ev.target.closest('th');
+        if (!th) {
+            return;
+        }
+        const startX = ev.clientX;
+        const startWidth = th.getBoundingClientRect().width;
+        const onPointerMove = (moveEv) => {
+            const newWidth = Math.min(
+                EGO_SNO_MAX_WIDTH,
+                Math.max(EGO_SNO_MIN_WIDTH, Math.round(startWidth + (moveEv.clientX - startX)))
+            );
+            th.style.width = `${newWidth}px`;
+            th.style.minWidth = `${newWidth}px`;
+        };
+        const onPointerUp = () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+        };
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
     }
 }
 
