@@ -156,6 +156,8 @@
             'elegomotors_setup/static/src/js/barcode_scan_bike_serials.js',
             'elegomotors_setup/static/src/xml/barcode_scan_bike_serials.xml',
             'elegomotors_setup/static/src/css/product_configurator.css',
+            'elegomotors_setup/static/src/js/sno_list_renderer.js',
+            'elegomotors_setup/static/src/xml/sno_list_renderer.xml',
         ],
     },
     'installable': True,

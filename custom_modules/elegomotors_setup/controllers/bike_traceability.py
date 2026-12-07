@@ -58,12 +58,15 @@ class BikeTraceabilityController(http.Controller):
         date_fmt = workbook.add_format({'num_format': 'dd-mm-yyyy', 'border': 1})
         text_fmt = workbook.add_format({'border': 1})
 
-        for col, (title, _getter) in enumerate(REPORT_COLUMNS):
+        sheet.write(0, 0, 'Sr. No.', header_fmt)
+        sheet.set_column(0, 0, 8)
+        for col, (title, _getter) in enumerate(REPORT_COLUMNS, start=1):
             sheet.write(0, col, title, header_fmt)
             sheet.set_column(col, col, 20)
 
         for row, lot in enumerate(lots, start=1):
-            for col, (_title, getter) in enumerate(REPORT_COLUMNS):
+            sheet.write(row, 0, row, text_fmt)
+            for col, (_title, getter) in enumerate(REPORT_COLUMNS, start=1):
                 value = getter(lot)
                 if isinstance(value, datetime.datetime):
                     sheet.write_datetime(row, col, value, date_fmt)
@@ -75,7 +78,7 @@ class BikeTraceabilityController(http.Controller):
                     sheet.write(row, col, value or '', text_fmt)
 
         sheet.freeze_panes(1, 0)
-        sheet.autofilter(0, 0, max(len(lots), 1), len(REPORT_COLUMNS) - 1)
+        sheet.autofilter(0, 0, max(len(lots), 1), len(REPORT_COLUMNS))
 
         workbook.close()
         output.seek(0)
