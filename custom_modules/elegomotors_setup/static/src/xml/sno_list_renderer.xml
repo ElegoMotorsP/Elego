@@ -5,9 +5,15 @@
         <!-- Header: one S.No. column before whatever's first today (the
              selection checkbox) — anchored on the checkbox <th> itself so
              this lands correctly whether or not a given view has selectors
-             enabled. -->
+             enabled. 64px (not the original 48px) comfortably fits a
+             4-digit row count without truncating to "…"; the resize handle
+             below lets it go wider still for a 5-digit report. -->
         <xpath expr="//thead//th[@t-if='hasSelectors']" position="before">
-            <th class="o_elego_sno_header text-center" style="width: 48px; min-width: 48px;">S.No.</th>
+            <th class="o_elego_sno_header position-relative text-center" style="width: 64px; min-width: 36px;">
+                S.No.
+                <span class="o_resize position-absolute top-0 end-0 bottom-0 ps-1 bg-black-25 opacity-0 opacity-50-hover z-1"
+                      t-on-pointerdown.stop.prevent="onStartEgoSnoResize"/>
+            </th>
         </xpath>
         <!-- Footer (column sums row): one blank cell in the same spot, so
              the sums still line up under their own columns instead of
