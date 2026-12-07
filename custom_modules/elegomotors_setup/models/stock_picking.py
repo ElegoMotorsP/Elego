@@ -1001,42 +1001,66 @@ class StockPicking(models.Model):
                     move.location_id = store_loc.id
                     move.move_line_ids.write({'location_id': store_loc.id})
 
-        # --- Kit/accessory completion: once bike serials are scanned, the
-        #     battery-pack kit components exploded onto the same delivery
-        #     (Battery Cell, Charger — plain quantity-tracked, no lot) are
-        #     otherwise left however Odoo's own reservation left them. The
-        #     Scan Bike Serials wizard only ever touches the bike's own move
-        #     line, so these sibling moves can validate at qty_done=0 even
-        #     though the physical units ship with the bike, and on-hand stock
-        #     for them never actually decreases. Force them to their full
-        #     demand here. Serial/lot-tracked components are left alone —
-        #     none exist among today's battery/charger kit parts, and forcing
-        #     a lot choice isn't safe to guess.
+        # --- Kit/accessory completion: once a bike unit's own serial has
+        #     been scanned, its battery-pack kit components exploded onto
+        #     the same delivery (Battery Cell, Charger — plain
+        #     quantity-tracked, no lot) are otherwise left however Odoo's
+        #     own reservation left them. The Scan Bike Serials wizard only
+        #     ever touches the bike's own move line, so these sibling moves
+        #     can validate at qty_done=0 even though the physical units
+        #     ship with the bike, and on-hand stock for them never actually
+        #     decreases. Force them to their full demand here.
+        #
+        #     Scoped per bike move via the same _combo_accessory_moves()
+        #     link Change Bike/Modify Delivery already use to tie a
+        #     battery/charger to its own bike line — NOT gated on
+        #     x_bike_serials_scanned (whether every bike on the whole
+        #     delivery is scanned). A prior version used that whole-delivery
+        #     gate, so a single model/colour out of stock (and so never
+        #     scanned) silently blocked this completion for every OTHER
+        #     bike on the same delivery too — their own batteries/chargers
+        #     validated at qty_done=0 and followed the unavailable bike's
+        #     into the backorder even though the bike itself had shipped
+        #     (confirmed live on EGO/OUT/00469 -> EGO/OUT/00470). Per-move
+        #     scoping means a partial shipment ships each scanned bike's own
+        #     battery/charger with it; only the unscanned bikes' components
+        #     correctly fall through to the backorder. Serial/lot-tracked
+        #     components are left alone — none exist among today's
+        #     battery/charger kit parts, and forcing a lot choice isn't safe
+        #     to guess.
         bike_tmpls_for_kit = self.env['mrp.production']._get_ego_templates()
         MoveLine = self.env['stock.move.line']
         for picking in self:
-            if picking.picking_type_code != 'outgoing' or not picking.x_bike_serials_scanned:
+            if picking.picking_type_code != 'outgoing':
                 continue
-            for move in picking.move_ids.filtered(
-                lambda m: m.state not in ('done', 'cancel')
-                and m.product_id.product_tmpl_id not in bike_tmpls_for_kit
-                and m.product_id.tracking == 'none'
+            for bike_move in picking.move_ids.filtered(
+                lambda m: m.product_id.product_tmpl_id in bike_tmpls_for_kit
+                and m.state not in ('done', 'cancel')
             ):
-                remaining = move.product_uom_qty - sum(move.move_line_ids.mapped('qty_done'))
-                if remaining <= 0.0001:
+                demand = max(1, int(bike_move.product_uom_qty))
+                scanned = len(bike_move.move_line_ids.filtered(lambda ml: ml.qty_done > 0))
+                if scanned < demand:
+                    # This bike itself isn't (fully) scanned/available —
+                    # its own components stay untouched for the backorder.
                     continue
-                if move.move_line_ids:
-                    move.move_line_ids[0].qty_done += remaining
-                else:
-                    MoveLine.create({
-                        'move_id': move.id,
-                        'picking_id': picking.id,
-                        'product_id': move.product_id.id,
-                        'product_uom_id': move.product_uom.id,
-                        'qty_done': remaining,
-                        'location_id': move.location_id.id,
-                        'location_dest_id': move.location_dest_id.id,
-                    })
+                for move in picking._combo_accessory_moves(bike_move):
+                    if move.product_id.tracking != 'none':
+                        continue
+                    remaining = move.product_uom_qty - sum(move.move_line_ids.mapped('qty_done'))
+                    if remaining <= 0.0001:
+                        continue
+                    if move.move_line_ids:
+                        move.move_line_ids[0].qty_done += remaining
+                    else:
+                        MoveLine.create({
+                            'move_id': move.id,
+                            'picking_id': picking.id,
+                            'product_id': move.product_id.id,
+                            'product_uom_id': move.product_uom.id,
+                            'qty_done': remaining,
+                            'location_id': move.location_id.id,
+                            'location_dest_id': move.location_dest_id.id,
+                        })
 
         # A QC-approved receipt posts exactly what QC passed. Approve QC trims
         # the lines to that quantity, but the move then waits partially
