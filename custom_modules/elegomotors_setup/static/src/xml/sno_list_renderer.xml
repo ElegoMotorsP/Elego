@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
 
-    <t t-name="elegomotors_setup.ListRenderer" t-inherit="web.ListRenderer" t-inherit-mode="extension">
+    <t t-name="elegomotors_setup.ListRenderer" t-inherit="web.ListRenderer" t-inherit-mode="primary">
         <!-- Header: one S.No. column before whatever's first today (the
              selection checkbox) — anchored on the checkbox <th> itself so
              this lands correctly whether or not a given view has selectors
@@ -17,7 +17,7 @@
         </xpath>
     </t>
 
-    <t t-name="elegomotors_setup.ListRenderer.RecordRow" t-inherit="web.ListRenderer.RecordRow" t-inherit-mode="extension">
+    <t t-name="elegomotors_setup.ListRenderer.RecordRow" t-inherit="web.ListRenderer.RecordRow" t-inherit-mode="primary">
         <xpath expr="//td[@t-if='hasSelectors']" position="before">
             <td class="o_elego_sno_cell text-center text-muted" t-esc="(list.offset || 0) + record_index + 1"/>
         </xpath>
