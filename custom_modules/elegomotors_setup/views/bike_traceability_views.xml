@@ -33,7 +33,7 @@
         <field name="name">elegomotors.bike.traceability.list</field>
         <field name="model">stock.lot</field>
         <field name="arch" type="xml">
-            <list string="Bike Traceability" create="false"
+            <list string="Bike Traceability" create="false" js_class="elego_sno_list"
                   default_order="create_date asc, name asc"
                   decoration-danger="x_blacklisted">
                 <field name="x_mo_id"             string="MO No."              optional="show"/>

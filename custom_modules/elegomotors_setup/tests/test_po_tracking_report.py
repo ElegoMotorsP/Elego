@@ -8,6 +8,8 @@ import zipfile
 from odoo import Command
 from odoo.tests.common import TransactionCase, tagged
 
+from ..models.bom_sheet_utils import read_table
+
 
 @tagged('post_install', '-at_install')
 class TestPoTrackingReport(TransactionCase):
@@ -286,3 +288,33 @@ class TestPoTrackingReport(TransactionCase):
             self.env['ir.attachment'].browse(int(
                 wizard.action_download()['url'].split('/web/content/')[1].split('?')[0])).datas)))
         self.assertNotIn('ZZ Test Kit Wheel', plain.read('xl/sharedStrings.xml').decode())
+
+    def test_sr_no_counts_every_physical_row_po_and_parts(self):
+        """Sr. No. is the first column and counts every row actually printed
+        — the PO row AND each of its part rows below it, not just one
+        number per PO (task: 'Add Serial Number (S.No.) Column to All
+        Custom Reporting Tables')."""
+        po = self._kit_po()
+        wizard = self.env['elegomotors.po.tracking.export'].create({'order_ids': [Command.set(po.ids)]})
+        content = base64.b64decode(self.env['ir.attachment'].browse(
+            int(wizard.action_download()['url'].split('/web/content/')[1].split('?')[0])).datas)
+        grid = read_table(content)
+        header = grid[0]
+        self.assertEqual(header[0], 'Sr. No.', 'first column')
+        self.assertEqual(header[1], 'Order Reference', 'every other column just shifted right by one')
+        data_rows = [r for r in grid[1:] if r]
+        # PO row + 3 part rows (chassis, wheel, plain) = 4 rows
+        self.assertEqual(len(data_rows), 4)
+        self.assertEqual([r[0] for r in data_rows], [1.0, 2.0, 3.0, 4.0])
+        self.assertEqual(data_rows[0][1], po.name, 'row 1 is the PO row itself')
+
+    def test_sr_no_restarts_without_parts(self):
+        po = self._kit_po()
+        wizard = self.env['elegomotors.po.tracking.export'].create(
+            {'order_ids': [Command.set(po.ids)], 'include_parts': False})
+        content = base64.b64decode(self.env['ir.attachment'].browse(
+            int(wizard.action_download()['url'].split('/web/content/')[1].split('?')[0])).datas)
+        grid = read_table(content)
+        data_rows = [r for r in grid[1:] if r]
+        self.assertEqual(len(data_rows), 1)
+        self.assertEqual(data_rows[0][0], 1.0)

@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - xlsxwriter ships with Odoo
 
 # (heading, width) in display order
 COLUMNS = [
-    ('MO No.', 16), ('Product', 28), ('Colour', 12), ('BoM', 20), ('Batch Reference', 18),
+    ('Sr. No.', 7), ('MO No.', 16), ('Product', 28), ('Colour', 12), ('BoM', 20), ('Batch Reference', 18),
     ('Qty To Produce', 13), ('Produced', 11), ('Pending', 11), ('Finished Serial No.', 20),
     ('Issue to Production No.', 24), ('QC Status', 12), ('FG Transfer No.', 20),
     ('MO State', 16), ('Current Stage', 24),
@@ -92,20 +92,21 @@ class MoTrackingExport(models.TransientModel):
         stage_labels = dict(productions._fields['x_trk_stage']._description_selection(self.env))
 
         for row, prod in enumerate(productions, start=1):
-            sheet.write(row, 0, prod.name, cell_text)
-            sheet.write(row, 1, prod.product_id.display_name or '', cell_text)
-            sheet.write(row, 2, prod.x_color or '', cell_text)
-            sheet.write(row, 3, prod.bom_id.display_name or '', cell_text)
-            sheet.write(row, 4, prod.x_batch_mo_ref or '', cell_text)
-            sheet.write_number(row, 5, prod.product_qty, cell_num)
-            sheet.write_number(row, 6, prod.qty_produced, cell_num)
-            sheet.write_number(row, 7, prod.x_trk_pending_qty, cell_num)
-            sheet.write(row, 8, prod.x_finished_serial or '', cell_text)
-            sheet.write(row, 9, prod.x_trk_issue_ref or '', cell_text)
-            sheet.write(row, 10, qc_labels.get(prod.qc_state, ''), cell_text)
-            sheet.write(row, 11, prod.x_trk_fg_ref or '', cell_text)
-            sheet.write(row, 12, state_labels.get(prod.state, ''), cell_text)
-            sheet.write(row, 13, stage_labels.get(prod.x_trk_stage, ''), cell_text)
+            sheet.write(row, 0, row, cell_text)
+            sheet.write(row, 1, prod.name, cell_text)
+            sheet.write(row, 2, prod.product_id.display_name or '', cell_text)
+            sheet.write(row, 3, prod.x_color or '', cell_text)
+            sheet.write(row, 4, prod.bom_id.display_name or '', cell_text)
+            sheet.write(row, 5, prod.x_batch_mo_ref or '', cell_text)
+            sheet.write_number(row, 6, prod.product_qty, cell_num)
+            sheet.write_number(row, 7, prod.qty_produced, cell_num)
+            sheet.write_number(row, 8, prod.x_trk_pending_qty, cell_num)
+            sheet.write(row, 9, prod.x_finished_serial or '', cell_text)
+            sheet.write(row, 10, prod.x_trk_issue_ref or '', cell_text)
+            sheet.write(row, 11, qc_labels.get(prod.qc_state, ''), cell_text)
+            sheet.write(row, 12, prod.x_trk_fg_ref or '', cell_text)
+            sheet.write(row, 13, state_labels.get(prod.state, ''), cell_text)
+            sheet.write(row, 14, stage_labels.get(prod.x_trk_stage, ''), cell_text)
         book.close()
         return output.getvalue()
 

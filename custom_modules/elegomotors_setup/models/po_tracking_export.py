@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover - xlsxwriter ships with Odoo
 
 # (heading, width) in the client's column order
 COLUMNS = [
-    ('Order Reference', 16), ('Domestic / Import', 12), ('Vendor', 28), ('Order Deadline', 17),
+    ('Sr. No.', 7), ('Order Reference', 16), ('Domestic / Import', 12), ('Vendor', 28), ('Order Deadline', 17),
     ('Part Name', 34), ('Used In', 28), ('PO Qty', 11), ('GRN No.', 24), ('Supplier Invoice No. / Date', 26),
     ('Elego Purchase Invoice', 24), ('Received', 11), ('Pending', 11), ('QC No.', 24),
     ('PO Value', 14), ('Currency', 9), ('QC Pass', 10), ('QC Reject', 10),
@@ -102,44 +102,49 @@ class PoTrackingExport(models.TransientModel):
         for po in orders:
             ordered = fields.Datetime.context_timestamp(po, po.date_order).replace(tzinfo=None) \
                 if po.date_order else None
-            sheet.write(row, 0, po.name, po_text)
-            sheet.write(row, 1, type_labels.get(po.x_po_type, ''), po_text)
-            sheet.write(row, 2, po.partner_id.name or '', po_text)
+            # Sr. No. counts every physical row (the PO row and each of its
+            # part rows below it), matching what's actually printed on the
+            # sheet — not just one number per PO.
+            sheet.write(row, 0, row, po_text)
+            sheet.write(row, 1, po.name, po_text)
+            sheet.write(row, 2, type_labels.get(po.x_po_type, ''), po_text)
+            sheet.write(row, 3, po.partner_id.name or '', po_text)
             if ordered:
-                sheet.write_datetime(row, 3, ordered, po_date)
+                sheet.write_datetime(row, 4, ordered, po_date)
             else:
-                sheet.write(row, 3, '', po_text)
-            sheet.write(row, 4, '', po_text)
+                sheet.write(row, 4, '', po_text)
             sheet.write(row, 5, '', po_text)
-            sheet.write_number(row, 6, po.x_trk_po_qty, po_num)
-            sheet.write(row, 7, po.x_trk_grn_refs or '', po_text)
-            sheet.write(row, 8, po.x_trk_invoice_refs or '', po_text)
-            sheet.write(row, 9, po.x_trk_bill_refs or '', po_text)
-            sheet.write_number(row, 10, po.x_trk_received_qty, po_num)
-            sheet.write_number(row, 11, po.x_trk_pending_qty, po_num)
-            sheet.write(row, 12, po.x_trk_qc_refs or '', po_text)
-            sheet.write_number(row, 13, po.amount_total, po_num)
-            sheet.write(row, 14, po.currency_id.name or '', po_text)
-            sheet.write_number(row, 15, po.x_trk_qc_passed_qty, po_num)
-            sheet.write_number(row, 16, po.x_trk_qc_rejected_qty, po_num)
-            sheet.write_number(row, 17, po.x_trk_qc_pending_qty, po_num)
-            sheet.write_number(row, 18, po.x_trk_stock_qty, po_num)
-            sheet.write(row, 19, stage_labels.get(po.x_trk_stage, ''), po_text)
+            sheet.write(row, 6, '', po_text)
+            sheet.write_number(row, 7, po.x_trk_po_qty, po_num)
+            sheet.write(row, 8, po.x_trk_grn_refs or '', po_text)
+            sheet.write(row, 9, po.x_trk_invoice_refs or '', po_text)
+            sheet.write(row, 10, po.x_trk_bill_refs or '', po_text)
+            sheet.write_number(row, 11, po.x_trk_received_qty, po_num)
+            sheet.write_number(row, 12, po.x_trk_pending_qty, po_num)
+            sheet.write(row, 13, po.x_trk_qc_refs or '', po_text)
+            sheet.write_number(row, 14, po.amount_total, po_num)
+            sheet.write(row, 15, po.currency_id.name or '', po_text)
+            sheet.write_number(row, 16, po.x_trk_qc_passed_qty, po_num)
+            sheet.write_number(row, 17, po.x_trk_qc_rejected_qty, po_num)
+            sheet.write_number(row, 18, po.x_trk_qc_pending_qty, po_num)
+            sheet.write_number(row, 19, po.x_trk_stock_qty, po_num)
+            sheet.write(row, 20, stage_labels.get(po.x_trk_stage, ''), po_text)
             row += 1
             if not self.include_parts:
                 continue
             for part in po._trk_part_rows():
                 for col in range(len(COLUMNS)):
                     sheet.write_blank(row, col, None, blank_part)
-                sheet.write(row, 4, part['name'], part_text)
-                sheet.write(row, 5, part['used_in'], part_text)
-                sheet.write_number(row, 6, part['ordered'], part_num)
-                sheet.write_number(row, 10, part['received'], part_num)
-                sheet.write_number(row, 11, part['pending'], part_num)
-                sheet.write_number(row, 15, part['qc_passed'], part_num)
-                sheet.write_number(row, 16, part['qc_rejected'], part_num)
-                sheet.write_number(row, 17, part['qc_pending'], part_num)
-                sheet.write_number(row, 18, part['stock'], part_num)
+                sheet.write(row, 0, row, blank_part)
+                sheet.write(row, 5, part['name'], part_text)
+                sheet.write(row, 6, part['used_in'], part_text)
+                sheet.write_number(row, 7, part['ordered'], part_num)
+                sheet.write_number(row, 11, part['received'], part_num)
+                sheet.write_number(row, 12, part['pending'], part_num)
+                sheet.write_number(row, 16, part['qc_passed'], part_num)
+                sheet.write_number(row, 17, part['qc_rejected'], part_num)
+                sheet.write_number(row, 18, part['qc_pending'], part_num)
+                sheet.write_number(row, 19, part['stock'], part_num)
                 row += 1
         book.close()
         return output.getvalue()

@@ -6,7 +6,8 @@
             <field name="name">elegomotors.warranty.registration.list</field>
             <field name="model">elegomotors.warranty.registration</field>
             <field name="arch" type="xml">
-                <list decoration-danger="warranty_status == 'expired'"
+                <list js_class="elego_sno_list"
+                      decoration-danger="warranty_status == 'expired'"
                       decoration-warning="warranty_status == 'expiring_soon'"
                       decoration-muted="warranty_status in ('voided', 'replaced')">
                     <field name="bike_lot_id"/>

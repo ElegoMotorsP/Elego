@@ -33,7 +33,7 @@
              no effect on Inward Material QC itself. -->
         <field name="priority" eval="100"/>
         <field name="arch" type="xml">
-            <list string="Inward Material QC" create="false"
+            <list string="Inward Material QC" create="false" js_class="elego_sno_list"
                   default_order="scheduled_date desc">
                 <field name="name" string="Gate Entry No."/>
                 <field name="partner_id" string="Vendor"/>
@@ -118,7 +118,7 @@
              here protecting Manufacturing's own dashboard "Open" actions. -->
         <field name="priority" eval="100"/>
         <field name="arch" type="xml">
-            <list string="FG QC" create="false" default_order="date_finished desc">
+            <list string="FG QC" create="false" js_class="elego_sno_list" default_order="date_finished desc">
                 <field name="x_finished_serial" string="Serial No."/>
                 <field name="product_id" string="Bike Model"/>
                 <field name="name" string="MO No."/>
@@ -195,7 +195,8 @@
              Bike Traceability) from the same fallback-resolution collision. -->
         <field name="priority" eval="100"/>
         <field name="arch" type="xml">
-            <list string="PDI QC" create="false" default_order="x_pdi_checked_date desc, name desc"
+            <list string="PDI QC" create="false" js_class="elego_sno_list"
+                  default_order="x_pdi_checked_date desc, name desc"
                   decoration-danger="x_blacklisted">
                 <field name="name" string="Serial No."/>
                 <field name="product_id" string="Bike Model"/>
@@ -261,7 +262,7 @@
         <!-- See the priority comment on view_qc_inward_list above — same reason. -->
         <field name="priority" eval="100"/>
         <field name="arch" type="xml">
-            <list string="QC Report (Full)" create="false"
+            <list string="QC Report (Full)" create="false" js_class="elego_sno_list"
                   default_order="create_date asc, name asc"
                   decoration-danger="x_blacklisted">
                 <field name="name" string="Serial No."/>

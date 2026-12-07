@@ -23,7 +23,7 @@
         <field name="name">sale.order.line.direct.reporting.list</field>
         <field name="model">sale.order.line</field>
         <field name="arch" type="xml">
-            <list string="Direct Reporting" create="0" edit="0" delete="0" default_order="x_report_date desc">
+            <list string="Direct Reporting" create="0" edit="0" delete="0" js_class="elego_sno_list" default_order="x_report_date desc">
                 <field name="order_id" string="Sales Order"/>
                 <field name="x_report_date"/>
                 <field name="x_report_partner_id"/>
