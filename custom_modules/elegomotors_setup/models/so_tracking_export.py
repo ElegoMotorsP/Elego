@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """Client Excel of the SO Tracking report.
 
-Same idea as PO Tracking's export (po_tracking_export.py): the sheet is built
-straight from the report's own stored x_trk_* fields (plus the standard
-qty_delivered / qty_invoiced / qty_to_invoice / invoice_status / price_* Odoo
-already computes), so the Excel can never disagree with the screen. Unlike PO
-Tracking, there is no separate "part rows" pass — the report's own grain is
-already one row per Sales Order line.
+Same layout as PO Tracking's export (po_tracking_export.py): one shaded row
+per Sales Order (the order's own x_trk_* roll-up fields, as on screen), then
+one row per Sales Order line under it (the line's x_trk_* fields plus the
+standard qty_delivered / qty_invoiced / qty_to_invoice / invoice_status /
+price_* Odoo already computes) — so the Excel can never disagree with the
+screen, and each order's columns are written once instead of on every line.
 """
 import base64
 import io
@@ -66,10 +66,10 @@ class SoTrackingExport(models.TransientModel):
     _name = 'elegomotors.so.tracking.export'
     _description = 'SO Tracking: download the client Excel'
 
-    line_ids = fields.Many2many(
-        'sale.order.line', string='Sales Order Lines',
-        help='The lines ticked in the report. Leave empty to use the filters below.')
-    line_count = fields.Integer(compute='_compute_line_count')
+    order_ids = fields.Many2many(
+        'sale.order', string='Sales Orders',
+        help='The orders ticked in the report. Leave empty to use the filters below.')
+    order_count = fields.Integer(compute='_compute_order_count')
     date_from = fields.Date(string='Order Date from')
     date_to = fields.Date(string='Order Date to')
     partner_id = fields.Many2one('res.partner', string='Customer')
@@ -80,44 +80,48 @@ class SoTrackingExport(models.TransientModel):
     ], string='Salesperson')
     stage = fields.Selection(SO_TRACKING_STAGES, string='Stage')
     include_cancelled = fields.Boolean(string='Include cancelled orders', default=True)
+    include_lines = fields.Boolean(
+        string='Show the products under each order', default=True,
+        help='One row per product line under each order row. Untick for one row per order only.')
 
-    @api.depends('line_ids')
-    def _compute_line_count(self):
+    @api.depends('order_ids')
+    def _compute_order_count(self):
         for wiz in self:
-            wiz.line_count = len(wiz.line_ids)
+            wiz.order_count = len(wiz.order_ids)
 
-    def _lines(self):
+    def _orders(self):
         self.ensure_one()
-        if self.line_ids:
-            lines = self.line_ids
+        if self.order_ids:
+            orders = self.order_ids
         else:
             domain = []
             if self.date_from:
-                domain.append(('order_id.date_order', '>=', fields.Datetime.to_datetime(self.date_from)))
+                domain.append(('date_order', '>=', fields.Datetime.to_datetime(self.date_from)))
             if self.date_to:
-                domain.append(
-                    ('order_id.date_order', '<', fields.Datetime.to_datetime(self.date_to) + timedelta(days=1)))
+                domain.append(('date_order', '<', fields.Datetime.to_datetime(self.date_to) + timedelta(days=1)))
             if self.partner_id:
-                domain.append(('order_id.partner_id', '=', self.partner_id.id))
+                domain.append(('partner_id', '=', self.partner_id.id))
             if self.x_salesperson:
-                domain.append(('order_id.x_actual_salesperson', '=', self.x_salesperson))
+                domain.append(('x_actual_salesperson', '=', self.x_salesperson))
             if self.stage:
                 domain.append(('x_trk_stage', '=', self.stage))
-            lines = self.env['sale.order.line'].search(domain)
-        lines = lines._trk_reportable()
+            orders = self.env['sale.order'].search(domain)
         if not self.include_cancelled:
-            lines = lines.filtered(lambda l: l.order_id.state != 'cancel')
+            orders = orders.filtered(lambda o: o.state != 'cancel')
+        return orders.sorted('name', reverse=True)
+
+    @staticmethod
+    def _order_lines(order):
         # (sequence, id), not just id: a combo's battery/charger lines are
         # created immediately after their own bike line (combo_price.py's
         # action_add_combo), so creation order already keeps each group
         # together — sequence is the tie-break that still honours it if
         # someone later drags rows to reorder the Sales Order, which plain
-        # id order wouldn't. This is what keeps a bike and its own
-        # battery/charger adjacent in the sheet for the grouped display in
-        # _build_xlsx() below.
-        return lines.sorted(lambda l: (l.order_id.name, l.sequence, l.id))
+        # id order wouldn't. This keeps a bike and its own battery/charger
+        # adjacent under the order row.
+        return order.order_line._trk_reportable().sorted(lambda l: (l.sequence, l.id))
 
-    def _build_xlsx(self, lines):
+    def _build_xlsx(self, orders):
         if xlsxwriter is None:
             raise UserError('The Excel library (xlsxwriter) is not installed on this server.')
         output = io.BytesIO()
@@ -126,9 +130,14 @@ class SoTrackingExport(models.TransientModel):
         head = book.add_format({
             'bold': True, 'bg_color': '#714B67', 'font_color': '#FFFFFF', 'border': 1,
             'text_wrap': True, 'valign': 'vcenter'})
+        # Order row: shaded and bold, as PO Tracking's PO row.
+        so_text = book.add_format({'bold': True, 'bg_color': '#F3E8F0', 'border': 1})
+        so_num = book.add_format({'bold': True, 'bg_color': '#F3E8F0', 'border': 1, 'num_format': NUM})
+        so_date = book.add_format({'bold': True, 'bg_color': '#F3E8F0', 'border': 1, 'num_format': DATE,
+                                   'align': 'left'})
         cell_text = book.add_format({'border': 1})
         cell_num = book.add_format({'border': 1, 'num_format': NUM})
-        cell_date = book.add_format({'border': 1, 'num_format': DATE})
+        cell_date = book.add_format({'border': 1, 'num_format': DATE, 'align': 'left'})
         # Product Name formats for the three row kinds _row_kind() tells
         # apart — the scooter is the prominent row a battery/charger is
         # handed over with, bold; a combo accessory reads as a sub-item of
@@ -142,77 +151,104 @@ class SoTrackingExport(models.TransientModel):
             sheet.write(0, col, title, head)
             sheet.set_column(col, col, width)
         sheet.set_row(0, 30)
-        sheet.freeze_panes(1, 1)
+        sheet.freeze_panes(1, 2)
 
-        salesperson_labels = dict(lines._fields['x_report_salesperson']._description_selection(self.env))
-        stage_labels = dict(lines._fields['x_trk_stage']._description_selection(self.env))
+        salesperson_labels = dict(orders._fields['x_actual_salesperson']._description_selection(self.env))
+        stage_labels = dict(orders._fields['x_trk_stage']._description_selection(self.env))
+        invoice_status_labels = dict(orders._fields['invoice_status']._description_selection(self.env))
 
-        def write_date(row, col, value):
+        def write_date(row, col, value, fmt, blank_fmt):
             if value:
                 sheet.write_datetime(row, col, fields.Datetime.context_timestamp(
-                    self, value).replace(tzinfo=None), cell_date)
+                    self, value).replace(tzinfo=None), fmt)
             else:
-                sheet.write(row, col, '', cell_text)
+                sheet.write(row, col, '', blank_fmt)
 
-        for row, line in enumerate(lines, start=1):
-            order = line.order_id
-            sheet.write(row, 0, row, cell_text)
-            sheet.write(row, 1, line.x_trk_quotation_no or '', cell_text)
-            write_date(row, 2, line.x_trk_quotation_date)
-            sheet.write(row, 3, line.x_trk_quotation_status or '', cell_text)
-            sheet.write(row, 4, order.partner_id.name or '', cell_text)
-            sheet.write(row, 5, salesperson_labels.get(line.x_report_salesperson, ''), cell_text)
-            sheet.write(row, 6, line.x_trk_approval_status or '', cell_text)
-            sheet.write(row, 7, line.x_trk_so_no or '', cell_text)
-            write_date(row, 8, line.x_trk_so_date)
-            sheet.write(row, 9, line.x_trk_approved_by or '', cell_text)
-            write_date(row, 10, line.x_trk_approval_date)
-            sheet.write(row, 11, line.x_trk_customer_po_ref or '', cell_text)
-            sheet.write(row, 12, line.x_trk_product_code or '', cell_text)
-            kind = _row_kind(line)
-            name_format = {
-                'scooter': cell_scooter_name, 'combo_child': cell_combo_child_name,
-            }.get(kind, cell_text)
-            sheet.write(row, 13, line.product_id.name or '', name_format)
-            # Model/Colour describe the SCOOTER a combo accessory ships
-            # with, not the accessory itself — blank here (not on the
-            # stored field, only in this cell) so Store reads "this battery
-            # belongs to the bike above it" instead of the battery's own
-            # template name repeating next to the indented description.
-            if kind == 'combo_child':
-                sheet.write(row, 14, '', cell_text)
-                sheet.write(row, 15, '', cell_text)
-            else:
-                sheet.write(row, 14, line.x_report_bike_tmpl_id.name or '', cell_text)
-                sheet.write(row, 15, line.x_trk_colour or '', cell_text)
-            sheet.write(row, 16, line.product_uom.name or '', cell_text)
-            sheet.write_number(row, 17, line.product_uom_qty, cell_num)
-            sheet.write_number(row, 18, line.x_trk_gross_delivered_qty, cell_num)
-            sheet.write_number(row, 19, line.x_trk_return_qty, cell_num)
-            sheet.write_number(row, 20, line.qty_delivered, cell_num)
-            sheet.write_number(row, 21, line.x_trk_pending_dispatch_qty, cell_num)
-            sheet.write(row, 22, line.x_trk_do_refs or '', cell_text)
-            write_date(row, 23, line.x_trk_dispatch_date)
-            sheet.write(row, 24, line.x_trk_delivery_status or '', cell_text)
-            sheet.write(row, 25, line.x_trk_invoice_refs or '', cell_text)
-            sheet.write_number(row, 26, line.qty_invoiced, cell_num)
-            sheet.write_number(row, 27, line.qty_to_invoice, cell_num)
-            sheet.write_number(row, 28, line.price_unit, cell_num)
-            sheet.write_number(row, 29, line.price_subtotal, cell_num)
-            sheet.write_number(row, 30, line.price_tax, cell_num)
-            sheet.write_number(row, 31, line.price_total, cell_num)
-            sheet.write(row, 32, dict(line._fields['invoice_status'].selection).get(line.invoice_status, ''),
-                        cell_text)
-            sheet.write(row, 33, stage_labels.get(line.x_trk_stage, ''), cell_text)
+        row = 1
+        for order in orders:
+            lines = self._order_lines(order)
+            # Sr. No. counts every physical row (the order row and each of
+            # its product rows), as PO Tracking's sheet does.
+            sheet.write(row, 0, row, so_text)
+            sheet.write(row, 1, order.x_trk_quotation_no or '', so_text)
+            write_date(row, 2, order.create_date, so_date, so_text)
+            sheet.write(row, 3, order.x_trk_quotation_status or '', so_text)
+            sheet.write(row, 4, order.partner_id.name or '', so_text)
+            sheet.write(row, 5, salesperson_labels.get(order.x_actual_salesperson, ''), so_text)
+            sheet.write(row, 6, order.x_trk_approval_status or '', so_text)
+            sheet.write(row, 7, order.sale_order_number or '', so_text)
+            write_date(row, 8, order.x_trk_so_date, so_date, so_text)
+            sheet.write(row, 9, order.x_trk_approved_by or '', so_text)
+            write_date(row, 10, order.x_trk_approval_date, so_date, so_text)
+            sheet.write(row, 11, order.client_order_ref or '', so_text)
+            for col in (12, 13, 14, 15, 16):  # product / model / colour / UoM: on the lines
+                sheet.write(row, col, '', so_text)
+            sheet.write_number(row, 17, order.x_trk_ordered_qty, so_num)
+            sheet.write_number(row, 18, sum(lines.mapped('x_trk_gross_delivered_qty')), so_num)
+            sheet.write_number(row, 19, sum(lines.mapped('x_trk_return_qty')), so_num)
+            sheet.write_number(row, 20, order.x_trk_delivered_qty, so_num)
+            sheet.write_number(row, 21, order.x_trk_pending_dispatch_qty, so_num)
+            sheet.write(row, 22, order.x_trk_do_refs or '', so_text)
+            write_date(row, 23, order.x_trk_dispatch_date, so_date, so_text)
+            sheet.write(row, 24, order.x_trk_delivery_status or '', so_text)
+            sheet.write(row, 25, order.x_trk_invoice_refs or '', so_text)
+            sheet.write_number(row, 26, order.x_trk_invoiced_qty, so_num)
+            sheet.write_number(row, 27, order.x_trk_to_invoice_qty, so_num)
+            sheet.write(row, 28, '', so_text)  # unit price: per line only
+            sheet.write_number(row, 29, order.amount_untaxed, so_num)
+            sheet.write_number(row, 30, order.amount_tax, so_num)
+            sheet.write_number(row, 31, order.amount_total, so_num)
+            sheet.write(row, 32, invoice_status_labels.get(order.invoice_status, ''), so_text)
+            sheet.write(row, 33, stage_labels.get(order.x_trk_stage, ''), so_text)
+            row += 1
+            if not self.include_lines:
+                continue
+
+            for line in lines:
+                for col in range(len(COLUMNS)):
+                    sheet.write_blank(row, col, None, cell_text)
+                sheet.write(row, 0, row, cell_text)
+                sheet.write(row, 12, line.x_trk_product_code or '', cell_text)
+                kind = _row_kind(line)
+                name_format = {
+                    'scooter': cell_scooter_name, 'combo_child': cell_combo_child_name,
+                }.get(kind, cell_text)
+                sheet.write(row, 13, line.product_id.name or '', name_format)
+                # Model/Colour describe the SCOOTER a combo accessory ships
+                # with, not the accessory itself — blank on the accessory's
+                # own row so Store reads "this battery belongs to the bike
+                # above it".
+                if kind != 'combo_child':
+                    sheet.write(row, 14, line.x_report_bike_tmpl_id.name or '', cell_text)
+                    sheet.write(row, 15, line.x_trk_colour or '', cell_text)
+                sheet.write(row, 16, line.product_uom.name or '', cell_text)
+                sheet.write_number(row, 17, line.product_uom_qty, cell_num)
+                sheet.write_number(row, 18, line.x_trk_gross_delivered_qty, cell_num)
+                sheet.write_number(row, 19, line.x_trk_return_qty, cell_num)
+                sheet.write_number(row, 20, line.qty_delivered, cell_num)
+                sheet.write_number(row, 21, line.x_trk_pending_dispatch_qty, cell_num)
+                sheet.write(row, 22, line.x_trk_do_refs or '', cell_text)
+                write_date(row, 23, line.x_trk_dispatch_date, cell_date, cell_text)
+                sheet.write(row, 24, line.x_trk_delivery_status or '', cell_text)
+                sheet.write(row, 25, line.x_trk_invoice_refs or '', cell_text)
+                sheet.write_number(row, 26, line.qty_invoiced, cell_num)
+                sheet.write_number(row, 27, line.qty_to_invoice, cell_num)
+                sheet.write_number(row, 28, line.price_unit, cell_num)
+                sheet.write_number(row, 29, line.price_subtotal, cell_num)
+                sheet.write_number(row, 30, line.price_tax, cell_num)
+                sheet.write_number(row, 31, line.price_total, cell_num)
+                sheet.write(row, 32, invoice_status_labels.get(line.invoice_status, ''), cell_text)
+                sheet.write(row, 33, stage_labels.get(line.x_trk_stage, ''), cell_text)
+                row += 1
         book.close()
         return output.getvalue()
 
     def action_download(self):
         self.ensure_one()
-        lines = self._lines()
-        if not lines:
-            raise UserError('No Sales Order lines match: change the filters, or untick fewer of them.')
-        content = self._build_xlsx(lines)
+        orders = self._orders()
+        if not orders:
+            raise UserError('No Sales Orders match: change the filters, or untick fewer of them.')
+        content = self._build_xlsx(orders)
         attachment = self.env['ir.attachment'].create({
             'name': 'SO_Tracking_%s.xlsx' % fields.Date.context_today(self),
             'type': 'binary',
