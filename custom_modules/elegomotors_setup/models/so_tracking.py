@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 """All Sales Order Tracking Report.
 
-One row per Sales Order LINE, not per order — the client's own "Sales Master"
-Excel is explicit about this: "If one order contains 10 products, the report
-must show 10 rows under the same SO number." Mirrors the shape of PO Tracking
-(see po_tracking.py) on the sales side: Quotation -> Approval -> Dispatch ->
+On screen: one row per Sales Order (the order's own x_trk_* roll-up fields
+below); clicking it opens the Sales Order with all its lines. The original
+one-row-per-line list repeated every order column on each product line and
+took too much space (Dec 2026 request). The Excel keeps the line detail the
+client's "Sales Master" asked for ("If one order contains 10 products, the
+report must show 10 rows under the same SO number") as PO Tracking does: the
+order row, then one row per line under it. Mirrors PO Tracking (see
+po_tracking.py) on the sales side: Quotation -> Approval -> Dispatch ->
 Invoice.
 
 Wherever Odoo already computes a figure the client's report wants (delivered/
@@ -124,6 +128,137 @@ class SaleOrderTracking(models.Model):
             if order.approval_manohar:
                 names.append('MD (Manohar)')
             order.x_trk_approved_by = ' and '.join(names)
+
+    # ------------------------------------------------------------------
+    # One-row-per-order figures. The report used to list every Sales Order
+    # line, so an order with 6 products took 6 rows with the same order
+    # columns repeated. The report is now one row per order (like PO
+    # Tracking); these roll the line figures up — always FROM the line
+    # fields below, so the order row and its lines (shown on the Sales Order
+    # itself and under the order row in the Excel) can never disagree.
+    # ------------------------------------------------------------------
+
+    x_trk_products = fields.Char(
+        string='Products', compute='_compute_x_trk_order_rollup', store=True,
+        help='What is on the order, one entry per line — a combo battery/'
+             'charger is left out, as it ships with the bike listed.')
+    x_trk_ordered_qty = fields.Float(
+        string='Ordered', compute='_compute_x_trk_order_rollup', store=True,
+        digits='Product Unit of Measure')
+    x_trk_delivered_qty = fields.Float(
+        string='Net Delivered', compute='_compute_x_trk_order_rollup', store=True,
+        digits='Product Unit of Measure')
+    x_trk_pending_dispatch_qty = fields.Float(
+        string='Pending Dispatch', compute='_compute_x_trk_order_rollup', store=True,
+        digits='Product Unit of Measure')
+    x_trk_invoiced_qty = fields.Float(
+        string='Invoiced', compute='_compute_x_trk_order_rollup', store=True,
+        digits='Product Unit of Measure')
+    x_trk_to_invoice_qty = fields.Float(
+        string='Pending Invoice', compute='_compute_x_trk_order_rollup', store=True,
+        digits='Product Unit of Measure')
+    x_trk_do_refs = fields.Char(
+        string='DO / Out Order No.', compute='_compute_x_trk_order_rollup', store=True)
+    x_trk_dispatch_date = fields.Datetime(
+        string='Dispatch Date', compute='_compute_x_trk_order_rollup', store=True)
+    x_trk_delivery_status = fields.Char(
+        string='Delivery Status', compute='_compute_x_trk_order_rollup', store=True)
+    x_trk_invoice_refs = fields.Char(
+        string='Invoice No. / Date', compute='_compute_x_trk_order_rollup', store=True)
+    x_trk_stage = fields.Selection(
+        SO_TRACKING_STAGES, string='Current Stage', compute='_compute_x_trk_order_rollup',
+        store=True, index=True)
+
+    @api.depends(
+        'state', 'pending_approval', 'rejection_reason',
+        'order_line.product_id', 'order_line.display_type', 'order_line.is_downpayment',
+        'order_line.x_is_combo_item', 'order_line.x_trk_colour', 'order_line.product_uom_qty',
+        'order_line.qty_delivered', 'order_line.x_trk_pending_dispatch_qty',
+        'order_line.qty_invoiced', 'order_line.qty_to_invoice', 'order_line.x_trk_do_refs',
+        'order_line.x_trk_dispatch_date', 'order_line.x_trk_delivery_status',
+        'order_line.x_trk_invoice_refs', 'order_line.x_trk_stage',
+    )
+    def _compute_x_trk_order_rollup(self):
+        for order in self:
+            lines = order.order_line._trk_reportable()
+
+            products = []
+            for line in lines.filtered(lambda l: not l.x_is_combo_item):
+                label = line.product_id.name or ''
+                if line.x_trk_colour:
+                    label = '%s (%s)' % (label, line.x_trk_colour)
+                products.append('%s x %g' % (label, line.product_uom_qty))
+            order.x_trk_products = ', '.join(products)
+
+            order.x_trk_ordered_qty = sum(lines.mapped('product_uom_qty'))
+            order.x_trk_delivered_qty = sum(lines.mapped('qty_delivered'))
+            order.x_trk_pending_dispatch_qty = sum(lines.mapped('x_trk_pending_dispatch_qty'))
+            order.x_trk_invoiced_qty = sum(lines.mapped('qty_invoiced'))
+            order.x_trk_to_invoice_qty = sum(lines.mapped('qty_to_invoice'))
+            order.x_trk_do_refs = _join_unique(lines.mapped('x_trk_do_refs'))
+            order.x_trk_invoice_refs = _join_unique(lines.mapped('x_trk_invoice_refs'))
+            dates = [d for d in lines.mapped('x_trk_dispatch_date') if d]
+            order.x_trk_dispatch_date = max(dates) if dates else False
+
+            statuses = set(lines.mapped('x_trk_delivery_status'))
+            if order.state == 'cancel':
+                order.x_trk_delivery_status = 'Cancelled'
+            elif not statuses or statuses == {'Not Created'}:
+                order.x_trk_delivery_status = 'Not Created'
+            elif statuses == {'Delivered'}:
+                order.x_trk_delivery_status = 'Delivered'
+            elif statuses <= {'Pending', 'Not Created'}:
+                order.x_trk_delivery_status = 'Pending'
+            else:
+                order.x_trk_delivery_status = 'Partial'
+
+            order.x_trk_stage = _order_stage(order, set(lines.mapped('x_trk_stage')))
+
+    def action_open_so_tracking_export(self):
+        """The "Download Excel" button of the report: opens the download window,
+        for the orders ticked in the list (or, with none ticked, for the
+        filters of the window it opens)."""
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Download SO Tracking (Excel)',
+            'res_model': 'elegomotors.so.tracking.export',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {'default_order_ids': [(6, 0, self.ids)]},
+        }
+
+
+def _join_unique(values):
+    """', '-joined, de-duplicated (first-seen order) from line strings that
+    may already hold several comma-separated references each."""
+    seen = []
+    for value in values:
+        for part in (value or '').split(', '):
+            if part and part not in seen:
+                seen.append(part)
+    return ', '.join(seen)
+
+
+def _order_stage(order, line_stages):
+    """The order's Current Stage, from its own state for the quotation side
+    and from its lines' stages once it is a confirmed, approved SO: the
+    order is only as far along as its least-advanced line."""
+    if order.state == 'cancel':
+        return 'cancelled'
+    if order.state == 'draft' and order.rejection_reason:
+        return 'rejected'
+    if order.state in ('draft', 'sent'):
+        return 'quotation'
+    if order.state == 'accepted' or order.pending_approval:
+        return 'approval'
+    if not line_stages:
+        return 'dispatch_pending'
+    if line_stages == {'completed'}:
+        return 'completed'
+    dispatch = line_stages & {'dispatch_pending', 'partial_dispatch'}
+    if dispatch:
+        return 'dispatch_pending' if line_stages == {'dispatch_pending'} else 'partial_dispatch'
+    return 'invoice_pending' if line_stages == {'invoice_pending'} else 'partial_invoice'
 
 
 class SaleOrderLineTracking(models.Model):
@@ -300,15 +435,3 @@ class SaleOrderLineTracking(models.Model):
         down-payment pseudo-line sale_management adds on invoicing."""
         return self.filtered(lambda l: not l.display_type and not l.is_downpayment and l.product_id)
 
-    def action_open_so_tracking_export(self):
-        """The "Download Excel" button of the report: opens the download window,
-        for the lines ticked in the list (or, with none ticked, for the
-        filters of the window it opens)."""
-        return {
-            'type': 'ir.actions.act_window',
-            'name': 'Download SO Tracking (Excel)',
-            'res_model': 'elegomotors.so.tracking.export',
-            'view_mode': 'form',
-            'target': 'new',
-            'context': {'default_line_ids': [(6, 0, self.ids)]},
-        }

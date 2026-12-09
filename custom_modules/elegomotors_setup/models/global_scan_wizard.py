@@ -45,6 +45,15 @@ MODEL_CODE_MAP = {
     'EL1242':     'elegomotors_setup.tmpl_elego_12_42ah',
 }
 
+# Extra printed-label codes for models added with the New Bike Model wizard.
+# Those templates have no XML id for MODEL_CODE_MAP above, so the alias
+# points at the model's Serial Number Prefix instead. The prefix itself
+# (EL10, EL21) still scans too, and the serial numbers are unaffected.
+MODEL_CODE_PREFIX_ALIASES = {
+    'ELEGO10': 'EL10',  # Elego 1.0
+    'ELEGO21': 'EL21',  # Elego 2.1
+}
+
 COLOR_CODE_MAP = {
     'RED':   'Red',
     'BLACK': 'Black',
@@ -169,6 +178,7 @@ class GlobalScanWizard(models.TransientModel):
             tmpl = self.env.ref(ref, raise_if_not_found=False)
             if tmpl:
                 return tmpl
+        normalized = MODEL_CODE_PREFIX_ALIASES.get(normalized, normalized)
         candidates = self.env['product.template'].search([
             ('x_is_ego_bike', '=', True),
             ('x_serial_prefix', '!=', False),
@@ -203,7 +213,8 @@ class GlobalScanWizard(models.TransientModel):
     def _valid_model_codes_text(self):
         codes = {_normalize_code(t.x_serial_prefix) for t in self.env['product.template'].search([
             ('x_is_ego_bike', '=', True), ('x_serial_prefix', '!=', False)])}
-        return ', '.join(sorted(codes | set(MODEL_CODE_MAP)))
+        aliases = {alias for alias, prefix in MODEL_CODE_PREFIX_ALIASES.items() if prefix in codes}
+        return ', '.join(sorted(codes | set(MODEL_CODE_MAP) | aliases))
 
     @api.model
     def _valid_color_codes_text(self):

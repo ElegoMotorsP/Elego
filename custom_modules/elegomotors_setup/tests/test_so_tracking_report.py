@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""SO Tracking report: one row per Sales Order line, Quotation -> Approval ->
-Dispatch -> Invoice, mirroring PO Tracking on the sales side."""
+"""SO Tracking report: one row per Sales Order on screen (order roll-up of the
+line figures), Quotation -> Approval -> Dispatch -> Invoice, mirroring PO
+Tracking on the sales side; the Excel lists each order's lines under its row."""
 import base64
 import io
 import re
@@ -175,18 +176,70 @@ class TestSoTrackingReport(TransactionCase):
         self.assertEqual(line.x_trk_stage, 'cancelled')
         self.assertAlmostEqual(line.x_trk_pending_dispatch_qty, 0.0)
 
-    def test_client_excel_has_a_row_per_line(self):
+    def test_order_row_rolls_up_its_lines(self):
+        order, line = self._delivered_order(qty=10, delivered=6)
+        self.assertAlmostEqual(order.x_trk_ordered_qty, 10.0)
+        self.assertAlmostEqual(order.x_trk_delivered_qty, 6.0)
+        self.assertAlmostEqual(order.x_trk_pending_dispatch_qty, 4.0)
+        self.assertEqual(order.x_trk_delivery_status, 'Partial')
+        self.assertEqual(order.x_trk_stage, 'partial_dispatch')
+        self.assertEqual(order.x_trk_do_refs, line.x_trk_do_refs)
+        self.assertIn(self.product.name, order.x_trk_products)
+
+    def test_order_stage_is_its_least_advanced_line(self):
+        order = self._quotation(qty=5)
+        other = self.env['product.product'].create({
+            'name': 'ZZ Test Second Product', 'type': 'consu', 'is_storable': True,
+            'sale_ok': True, 'invoice_policy': 'delivery', 'list_price': 10.0,
+        })
+        order.order_line = [Command.create({'product_id': other.id, 'product_uom_qty': 2, 'price_unit': 10.0})]
+        self.assertEqual(order.x_trk_stage, 'quotation')
+        order.state = 'sent'  # skip the actual mail-send flow, not under test here
+        order.action_mark_accepted()
+        order.action_approve_accounts()
+        picking = order.picking_ids.filtered(lambda p: p.picking_type_code == 'outgoing')
+        first = picking.move_ids.filtered(lambda m: m.product_id == self.product)
+        first.quantity = 5
+        first.picked = True
+        picking.with_context(cancel_backorder=False)._action_done()
+        self.assertEqual(self._line(order).x_trk_stage, 'invoice_pending')
+        self.assertEqual(order.x_trk_stage, 'partial_dispatch',
+                         'one line fully dispatched, the other not yet: the order is part-dispatched')
+
+    def test_cancelled_order_is_cancelled_stage(self):
+        order = self._quotation()
+        order._action_cancel()
+        self.assertEqual(order.x_trk_stage, 'cancelled')
+        self.assertEqual(order.x_trk_delivery_status, 'Cancelled')
+
+    def test_client_excel_has_the_order_row_then_its_lines(self):
         order, line = self._delivered_order(qty=5, delivered=5)
-        wizard = self.env['elegomotors.so.tracking.export'].create({'line_ids': [Command.set(line.ids)]})
+        wizard = self.env['elegomotors.so.tracking.export'].create({'order_ids': [Command.set(order.ids)]})
         action = wizard.action_download()
         self.assertEqual(action['type'], 'ir.actions.act_url')
         attachment = self.env['ir.attachment'].browse(
             int(action['url'].split('/web/content/')[1].split('?')[0]))
-        book = zipfile.ZipFile(io.BytesIO(base64.b64decode(attachment.datas)))
-        text = book.read('xl/sharedStrings.xml').decode()
-        for expected in ('Quotation No.', 'Customer', 'Product Name', 'Current Stage',
-                          order.x_trk_quotation_no, self.product.name):
-            self.assertIn(expected, text)
+        grid = read_table(base64.b64decode(attachment.datas))
+        header = grid[0]
+        col = {name: idx for idx, name in enumerate(header)}
+        for expected in ('Quotation No.', 'Customer', 'Product Name', 'Current Stage'):
+            self.assertIn(expected, header)
+        order_row, line_row = grid[1], grid[2]
+        self.assertEqual(order_row[col['Quotation No.']], order.x_trk_quotation_no)
+        self.assertEqual(order_row[col['Customer']], self.customer.name)
+        self.assertFalse(order_row[col['Product Name']], 'products are on the rows under the order')
+        self.assertEqual(line_row[col['Product Name']], self.product.name)
+        self.assertFalse(line_row[col['Customer']], 'the order columns are written once, on the order row')
+
+    def test_client_excel_order_rows_only(self):
+        order, line = self._delivered_order(qty=5, delivered=5)
+        wizard = self.env['elegomotors.so.tracking.export'].create(
+            {'order_ids': [Command.set(order.ids)], 'include_lines': False})
+        action = wizard.action_download()
+        attachment = self.env['ir.attachment'].browse(
+            int(action['url'].split('/web/content/')[1].split('?')[0]))
+        grid = [r for r in read_table(base64.b64decode(attachment.datas)) if any(r)]
+        self.assertEqual(len(grid), 2, 'header + one order row, no product rows')
 
 
 @tagged('post_install', '-at_install')
@@ -264,17 +317,22 @@ class TestSoTrackingExportGrouping(TransactionCase):
 
     def _export_xlsx(self, order):
         wizard = self.env['elegomotors.so.tracking.export'].create(
-            {'line_ids': [Command.set(order.order_line.ids)]})
+            {'order_ids': [Command.set(order.ids)]})
         action = wizard.action_download()
         attachment = self.env['ir.attachment'].browse(
             int(action['url'].split('/web/content/')[1].split('?')[0]))
         return base64.b64decode(attachment.datas)
 
     def _grid(self, xlsx_bytes):
+        """Header map and the product rows only — the shaded order row above
+        them has no Product Name. Short rows are padded so a trailing blank
+        cell reads as ''."""
         grid = read_table(xlsx_bytes)
         header = grid[0]
         col = {name: idx for idx, name in enumerate(header)}
-        rows = [r for r in grid[1:] if r]
+        width = len(header)
+        rows = [list(r) + [''] * (width - len(r)) for r in grid[1:] if r]
+        rows = [r for r in rows if r[col['Product Name']]]
         return col, rows
 
     def test_rows_stay_in_creation_order_scooter_then_its_own_combo(self):
