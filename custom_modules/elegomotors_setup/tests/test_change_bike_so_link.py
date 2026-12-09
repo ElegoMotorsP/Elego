@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Change Bike (Modify Delivery > Change Colour) keeps the Sales Order link.
+"""Change Bike (Modify Delivery > Change Colour): the bike's battery/charger
+stay on their Sales Order lines and ship with the bike.
+
+Odoo (sale_stock) never lets an SO line's product change once the line has
+a delivery move, and unlinks a delivery move whose product no longer
+matches its line. So the changed bike itself cannot stay on its SO line;
+it is flagged for Accounts (pricing review note), as before.
 
 Before the fix:
   - single-bike combo line: the wizard swapped the delivery move's product
@@ -150,39 +156,32 @@ class TestChangeBikeSoLink(TransactionCase):
 
     # -- single-bike combo line: colour swapped in place ------------------
 
-    def test_unlocked_order_scanned_then_changed_keeps_so_link(self):
+    def test_single_bike_scanned_then_changed_ships_its_accessories(self):
+        """Even unlocked, Odoo (sale_stock) refuses a product change on an
+        SO line that already has a delivery move, so the SO line is never
+        forced. The bike move loses its SO link in Odoo; its battery and
+        charger used to be left behind (backorder prompt, Delivered 0) and
+        now ship with it."""
         order, delivery = self._order([(self.red, 1)])
         order.action_unlock()
         bike_line = self._line(order, self.red)
-        tax_before = bike_line.tax_id
         self._scan(delivery, self.lots[self.red][0])
         self._change_colour(delivery, self.red, self.black, scanned=True)
 
-        bike_move = delivery.move_ids.filtered(lambda m: m.product_id == self.black)
-        self.assertEqual(bike_move.sale_line_id, bike_line, 'move still linked to its SO line')
-        self.assertEqual(bike_line.product_id, self.black, 'SO line follows the new colour')
-        self.assertAlmostEqual(bike_line.price_unit, PRICE, places=2, msg='combo price kept')
-        self.assertEqual(bike_line.tax_id, tax_before)
-        self.assertFalse(self._review_notes(order), 'no manual review needed')
+        self.assertEqual(bike_line.product_id, self.red, 'SO line never forced')
+        self.assertAlmostEqual(bike_line.price_unit, PRICE, places=2)
+        self.assertTrue(self._review_notes(order), 'Accounts asked to review, as before')
         self.assertEqual(len(order.order_line), 3, 'no SO line added')
         self.assertEqual(len(delivery.move_ids.filtered(lambda m: m.state != 'cancel')), 3,
                          'no duplicate move: bike, cells, charger')
 
         self._scan(delivery, self.lots[self.black][0])
-        prompted = self._validate(delivery)
-        self.assertFalse(prompted, 'battery and charger ship with the bike: no backorder')
-        self.assertAlmostEqual(bike_line.qty_delivered, 1)
-        self.assertAlmostEqual(self._line(order, self.pack).qty_delivered, 1)
-        self.assertAlmostEqual(self._line(order, self.charger).qty_delivered, 1)
+        self.assertFalse(self._validate(delivery), 'battery and charger ship with the bike')
         self.assertEqual(
             delivery.move_line_ids.filtered(lambda ml: ml.product_id == self.black).lot_id,
             self.lots[self.black][0])
-
-        invoice = order._create_invoices()
-        bike_inv = invoice.invoice_line_ids.filtered(lambda l: l.product_id == self.black)
-        self.assertAlmostEqual(bike_inv.quantity, 1)
-        self.assertAlmostEqual(bike_inv.price_unit, PRICE, places=2)
-        self.assertFalse(invoice.invoice_line_ids.filtered(lambda l: l.product_id == self.red))
+        self.assertAlmostEqual(self._line(order, self.pack).qty_delivered, 1)
+        self.assertAlmostEqual(self._line(order, self.charger).qty_delivered, 1)
 
     def test_locked_order_is_left_alone_but_accessories_still_ship(self):
         """Lock Confirmed Sales: Odoo refuses any product change on the SO

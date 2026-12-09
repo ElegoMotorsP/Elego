@@ -1470,8 +1470,10 @@ class StockPicking(models.Model):
                 bike_move.id, bike_move.product_uom_qty,
             )
             return False
-        # product_updatable only depends on 'state' in Odoo, so a cached
-        # value can miss a lock/unlock done since: read it fresh.
+        # Read fresh (Odoo declares it on 'state' only). Note sale_stock
+        # also makes it False as soon as the line has any delivery move,
+        # so on Odoo 18 this sync effectively never applies from a
+        # delivery; it is kept for the case Odoo allows it.
         bike_sale_line.invalidate_recordset(['product_updatable'])
         if not bike_sale_line.product_updatable:
             # Odoo itself refuses a product change on this line: the order
