@@ -184,9 +184,10 @@ class TestWarrantyClaimApi(HttpCase):
 
     def test_resolve_chassis_ignores_case(self):
         _, by_lot = self._post('/elegomotors/warranty/resolve-chassis', {'chassisNumber': self.lot.name.lower()})
-        self.assertEqual(by_lot, {'chassisNumber': self.lot.name})
+        # deliveredTo (18.0.1.4.1): null - this bike was never delivered.
+        self.assertEqual(by_lot, {'chassisNumber': self.lot.name, 'deliveredTo': None})
         _, by_frame = self._post('/elegomotors/warranty/resolve-chassis', {'chassisNumber': self.lot.x_chassis_serial.lower()})
-        self.assertEqual(by_frame, {'chassisNumber': self.lot.name})
+        self.assertEqual(by_frame, {'chassisNumber': self.lot.name, 'deliveredTo': None})
 
     def test_status_read_reports_the_dealer_steps(self):
         _, filed = self._post('/elegomotors/warranty/claims', self._claim_body())

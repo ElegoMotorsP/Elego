@@ -16,6 +16,8 @@ import pytz
 
 from odoo import api, fields, models
 
+from .stock_lot_extension import is_delivery, utc_iso
+
 
 class SaleOrderConnectExtension(models.Model):
     _inherit = 'sale.order'
@@ -203,6 +205,37 @@ class SaleOrderConnectExtension(models.Model):
             'lines': self._connect_invoice_lines_payload(inv) if inv.state == 'posted' else None,
         }
 
+    @api.model
+    def _connect_delivered_serials(self, pickings):
+        """The bikes (lots) these pickings delivered to the customer and that
+        are still with a customer: for every done move line with a lot from a
+        non-customer into a customer location, kept only when it is that
+        lot's latest customer move - so a lot a return brought back (or that
+        was delivered again on another order since) is left out, and a lot
+        delivered, returned and delivered again here appears once.
+
+        [{odooProductId, lotName, serial, pickingName, dateDone}] in delivery
+        order. `serial` repeats lotName for Connect builds that read that
+        name; dateDone is the picking's validation time, UTC with a Z."""
+        lines = pickings.sudo().filtered(lambda p: p.state == 'done').move_line_ids.filtered(
+            lambda l: l.lot_id and l.state == 'done' and is_delivery(l)
+        )
+        if not lines:
+            return []
+        last = lines.lot_id._connect_last_customer_moves()
+        out = []
+        for line in lines.sorted(lambda l: (l.picking_id.date_done or l.date, l.id)):
+            if last.get(line.lot_id.id) != line:
+                continue
+            out.append({
+                'odooProductId': line.product_id.id,
+                'lotName': line.lot_id.name,
+                'serial': line.lot_id.name,
+                'pickingName': line.picking_id.name or None,
+                'dateDone': utc_iso(line.picking_id.date_done or line.date),
+            })
+        return out
+
     def connect_status_payload(self):
         self.ensure_one()
         return {
@@ -222,4 +255,8 @@ class SaleOrderConnectExtension(models.Model):
             # delivery, and a cancelled or unconfirmed order).
             'invoiceStatus': self.invoice_status or None,
             'invoices': [self._connect_invoice_payload(inv) for inv in self._connect_status_moves()],
+            # v18.0.1.4.1 (additive): the VINs (lot names) that left on this
+            # order's done deliveries to the customer and are still there, so
+            # Connect credits the dealer's stock per VIN, not by quantity only.
+            'deliveredSerials': self._connect_delivered_serials(self.picking_ids),
         }
