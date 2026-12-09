@@ -120,6 +120,89 @@ class SaleOrderConnectExtension(models.Model):
             )
         return None
 
+    def _connect_status_moves(self):
+        """The customer invoices and credit notes of this order: invoice_ids
+        (moves linked through the order lines), plus any credit note that
+        reverses one of them without being linked to the order lines (the
+        Sales Return wizard in elegomotors_setup creates those), so the
+        dealer's books see every credit note Elego issued on this order."""
+        self.ensure_one()
+        moves = self.invoice_ids
+        if moves:
+            moves |= self.env['account.move'].sudo().search([
+                ('move_type', '=', 'out_refund'),
+                ('reversed_entry_id', 'in', moves.ids),
+                ('id', 'not in', moves.ids),
+            ], order='id')
+        return moves
+
+    @api.model
+    def _connect_line_gst_rate(self, line):
+        """GST rate of an invoice line in percent: the sum of its percent
+        taxes, with l10n_in group taxes flattened to their children (GST 18%
+        = CGST 9% + SGST 9%, or IGST 18%). Cess is not GST and is left out.
+        Same reading of the taxes as the Tax Invoice report
+        (account.move._ego_gst_breakdown in elegomotors_setup)."""
+        taxes = line.tax_ids
+        if hasattr(taxes, 'flatten_taxes_hierarchy'):
+            taxes = taxes.flatten_taxes_hierarchy()
+        rate = sum(
+            tax.amount for tax in taxes
+            if tax.amount_type == 'percent' and 'CESS' not in (tax.name or '').upper()
+        )
+        return round(rate, 4)
+
+    @api.model
+    def _connect_invoice_lines_payload(self, move):
+        """The product lines of an invoice / credit note, with the amounts
+        Odoo stores on them (rounded to the currency). Section and note
+        lines, and the tax / receivable journal items, are left out."""
+        currency = move.currency_id
+        lines = []
+        for line in move.invoice_line_ids.filtered(lambda l: l.display_type == 'product'):
+            price_subtotal = currency.round(line.price_subtotal)
+            price_total = currency.round(line.price_total)
+            lines.append({
+                'odooProductId': line.product_id.id or None,
+                'productName': line.product_id.display_name or line.name or None,
+                'quantity': line.quantity,
+                'priceUnit': line.price_unit,
+                'discount': line.discount,
+                'priceSubtotal': price_subtotal,
+                'taxRate': self._connect_line_gst_rate(line),
+                'taxAmount': currency.round(price_total - price_subtotal),
+                'priceTotal': price_total,
+            })
+        return lines
+
+    @api.model
+    def _connect_invoice_payload(self, inv):
+        currency = inv.currency_id
+        return {
+            'id': inv.id,
+            # inv.name is False (not None) on an unnumbered draft/
+            # cancelled invoice — Odoo's ORM convention for an
+            # unset Char field. `or None` normalizes that to a real
+            # JSON null instead of `false`, which broke the app's
+            # JSON parsing (a String? field, not a bool).
+            'number': inv.name or None,
+            'state': inv.state,
+            'paymentState': inv.payment_state,
+            'amountTotal': inv.amount_total,
+            'invoiceDate': inv.invoice_date.isoformat() if inv.invoice_date else None,
+            # v18.0.1.4.0 (dealer books, one bill per posted invoice) - additive.
+            # 'out_invoice' (tax invoice) or 'out_refund' (credit note).
+            'moveType': inv.move_type,
+            # The invoice a credit note reverses (reversed_entry_id); null for
+            # an invoice, or for a credit note entered without one.
+            'reversedMoveId': (inv.reversed_entry_id.id or None) if inv.move_type == 'out_refund' else None,
+            # Positive for a credit note too, like amountTotal.
+            'amountUntaxed': currency.round(inv.amount_untaxed),
+            'amountTax': currency.round(inv.amount_tax),
+            # Only for a posted move - a draft's lines can still change.
+            'lines': self._connect_invoice_lines_payload(inv) if inv.state == 'posted' else None,
+        }
+
     def connect_status_payload(self):
         self.ensure_one()
         return {
@@ -132,20 +215,11 @@ class SaleOrderConnectExtension(models.Model):
             'rejectionReason': self.rejection_reason or None,
             'commitmentDate': (fields.Datetime.context_timestamp(self, self.commitment_date).date().isoformat()
                                if self.commitment_date else None),
-            'invoices': [
-                {
-                    'id': inv.id,
-                    # inv.name is False (not None) on an unnumbered draft/
-                    # cancelled invoice — Odoo's ORM convention for an
-                    # unset Char field. `or None` normalizes that to a real
-                    # JSON null instead of `false`, which broke the app's
-                    # JSON parsing (a String? field, not a bool).
-                    'number': inv.name or None,
-                    'state': inv.state,
-                    'paymentState': inv.payment_state,
-                    'amountTotal': inv.amount_total,
-                    'invoiceDate': inv.invoice_date.isoformat() if inv.invoice_date else None,
-                }
-                for inv in self.invoice_ids
-            ],
+            # sale.order invoice_status: 'invoiced' (every line invoiced up to
+            # its ordered quantity), 'to invoice' (delivered/ordered quantity
+            # waiting for an invoice), 'upselling', or 'no' (nothing to
+            # invoice now — also a partly invoiced order waiting for its next
+            # delivery, and a cancelled or unconfirmed order).
+            'invoiceStatus': self.invoice_status or None,
+            'invoices': [self._connect_invoice_payload(inv) for inv in self._connect_status_moves()],
         }

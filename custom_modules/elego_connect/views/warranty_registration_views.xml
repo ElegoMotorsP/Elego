@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Phase 3 (dealer books): a warranty whose sale was returned or cancelled
+         in Elego Connect is unregistered via POST /elegomotors/warranty/unregister.
+         Show who / when / why on the registration, and keep it greyed out in lists. -->
+    <record id="view_warranty_registration_form_connect" model="ir.ui.view">
+        <field name="name">elegomotors.warranty.registration.form.connect</field>
+        <field name="model">elegomotors.warranty.registration</field>
+        <field name="inherit_id" ref="elegomotors_setup.view_warranty_registration_form"/>
+        <field name="arch" type="xml">
+            <field name="void_reason" position="after">
+                <group string="Unregistered" invisible="state != 'unregistered'">
+                    <field name="unregistered_at"/>
+                    <field name="unregistered_by"/>
+                    <field name="unregister_reason"/>
+                    <field name="unregister_client_id"/>
+                </group>
+            </field>
+        </field>
+    </record>
+
+    <record id="view_warranty_registration_list_connect" model="ir.ui.view">
+        <field name="name">elegomotors.warranty.registration.list.connect</field>
+        <field name="model">elegomotors.warranty.registration</field>
+        <field name="inherit_id" ref="elegomotors_setup.view_warranty_registration_list"/>
+        <field name="arch" type="xml">
+            <xpath expr="/list" position="attributes">
+                <attribute name="decoration-muted">warranty_status in ('voided', 'replaced', 'unregistered')</attribute>
+            </xpath>
+            <field name="warranty_status" position="attributes">
+                <attribute name="decoration-muted">warranty_status in ('voided', 'replaced', 'unregistered')</attribute>
+            </field>
+        </field>
+    </record>
+
+    <record id="view_warranty_registration_search_connect" model="ir.ui.view">
+        <field name="name">elegomotors.warranty.registration.search.connect</field>
+        <field name="model">elegomotors.warranty.registration</field>
+        <field name="inherit_id" ref="elegomotors_setup.view_warranty_registration_search"/>
+        <field name="arch" type="xml">
+            <filter name="filter_voided" position="after">
+                <filter string="Unregistered" name="filter_unregistered"
+                        domain="[('state', '=', 'unregistered')]"/>
+            </filter>
+        </field>
+    </record>
+</odoo>
