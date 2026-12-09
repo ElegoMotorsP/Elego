@@ -103,7 +103,12 @@ class ConnectWarrantyApiExtension(http.Controller):
             return _json_response({'error': 'not_found'})
 
         _log(client.client_id, 'resolve-chassis', identifier, lot.name)
-        return _json_response({'chassisNumber': lot.name})
+        # v18.0.1.4.1 (additive): who Elego delivered this bike to -
+        # {partnerId, dealerCode, pickingName, dateDone} of its latest done
+        # delivery, or null when it is not with a customer (never delivered,
+        # or brought back by a return). Connect refuses a sale of a VIN that
+        # was not delivered to the selling dealer before booking it.
+        return _json_response({'chassisNumber': lot.name, 'deliveredTo': lot.connect_delivered_to()})
 
     @http.route(
         '/elegomotors/warranty/claims/<string:claim_number>/dispatch', type='http',

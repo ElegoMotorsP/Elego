@@ -1,6 +1,6 @@
 {
     'name': 'Elego Connect',
-    'version': '18.0.1.4.0',
+    'version': '18.0.1.4.1',
     'category': 'Manufacturing',
     'summary': 'API integration layer for the Elego Connect app (Dealer/Customer/HQ)',
     'description': """
@@ -52,6 +52,14 @@
           unregistered when its sale is returned or cancelled (who / when /
           why kept, nothing deleted); the bike can then be registered again,
           and /warranty/status shows only the current sale's registrations.
+        - v18.0.1.4.1 (VINs on dealer deliveries) - additive: the order status
+          payload adds deliveredSerials [{odooProductId, lotName, serial,
+          pickingName, dateDone}] - the lots its done deliveries took to the
+          customer and that no return brought back - and
+          /elegomotors/warranty/resolve-chassis adds deliveredTo
+          {partnerId, dealerCode, pickingName, dateDone} (null when the bike
+          is not with a customer), so Connect credits dealer stock per VIN and
+          refuses a sale of a VIN delivered to someone else.
     """,
     'author': 'ElegoMotors',
     'depends': ['elegomotors_setup'],
