@@ -1291,11 +1291,19 @@ class StockPicking(models.Model):
         created (each combo-add is one bike line immediately followed by
         its own accessory lines, before the next bike's combo starts).
 
-        Returns an empty recordset if the bike move has no sale_line_id
-        (e.g. a manually added move, or sale_stock not fully wired) —
+        A bike unit split off by Change Bike has no SO line of its own; its
+        accessories are the moves explicitly tied to it through
+        x_combo_bike_move_id. Otherwise returns an empty recordset if the
+        bike move has no sale_line_id (e.g. a manually added move) —
         deliberately never guesses at a link that isn't really there.
         """
         self.ensure_one()
+        open_moves = self.move_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        # A Change Bike unit split off a multi-bike line carries its own
+        # accessory moves, tied to it explicitly (x_combo_bike_move_id).
+        own = open_moves.filtered(lambda m: m.x_combo_bike_move_id == bike_move)
+        if own:
+            return own
         bike_sale_line = getattr(bike_move, 'sale_line_id', False)
         if not bike_sale_line:
             return self.env['stock.move']
@@ -1315,9 +1323,11 @@ class StockPicking(models.Model):
                 accessory_so_lines |= line
         if not accessory_so_lines:
             return self.env['stock.move']
-        return self.move_ids.filtered(
+        # Leave out accessories already handed to a split-off Change Bike
+        # unit: same SO line, but they ship with that other bike move.
+        return open_moves.filtered(
             lambda m: getattr(m, 'sale_line_id', False) in accessory_so_lines
-            and m.state not in ('done', 'cancel')
+            and not m.x_combo_bike_move_id
         )
 
     def _reduce_combo_accessories(self, bike_move, bike_qty_before, bike_units_removed):
@@ -1339,7 +1349,7 @@ class StockPicking(models.Model):
             reduction = per_bike_rate * bike_units_removed
             acc_move.product_uom_qty = max(0.0, acc_move.product_uom_qty - reduction)
 
-    def _shift_combo_accessories(self, original_bike_move, original_bike_qty_before, units_shifted):
+    def _shift_combo_accessories(self, original_bike_move, original_bike_qty_before, units_shifted, new_bike_move=None):
         """Change Bike's accessory-sync: when `units_shifted` units move off
         original_bike_move onto a different colour (a same-model swap, so
         the battery/charger spec doesn't change, only which move's demand
@@ -1367,15 +1377,26 @@ class StockPicking(models.Model):
             if shift_qty <= 0:
                 continue
             acc_move.product_uom_qty = max(0.0, acc_move.product_uom_qty - shift_qty)
-            target = self.move_ids.filtered(
-                lambda m: m.product_id == acc_move.product_id
-                and m.id != acc_move.id
-                and m.state not in ('done', 'cancel')
-            )[:1]
+            if new_bike_move:
+                # Only ever top up this same new bike's own accessory move
+                # for the same SO line — never another order line's move
+                # that happens to carry the same charger/cell product.
+                target = self.move_ids.filtered(
+                    lambda m: m.x_combo_bike_move_id == new_bike_move
+                    and m.product_id == acc_move.product_id
+                    and m.sale_line_id == acc_move.sale_line_id
+                    and m.state not in ('done', 'cancel')
+                )[:1]
+            else:
+                target = self.move_ids.filtered(
+                    lambda m: m.product_id == acc_move.product_id
+                    and m.id != acc_move.id
+                    and m.state not in ('done', 'cancel')
+                )[:1]
             if target:
                 target.product_uom_qty += shift_qty
             else:
-                self.env['stock.move'].create({
+                vals = {
                     'name': acc_move.product_id.display_name,
                     'picking_id': self.id,
                     'product_id': acc_move.product_id.id,
@@ -1386,7 +1407,22 @@ class StockPicking(models.Model):
                     'picking_type_id': self.picking_type_id.id,
                     'company_id': self.company_id.id,
                     'state': 'confirmed',
-                })
+                }
+                if new_bike_move:
+                    # Same product, same battery/charger SO line (and, for a
+                    # battery pack, the same kit component): the cells and
+                    # charger still belong to that order line, so they keep
+                    # counting towards its Delivered quantity.
+                    vals.update({
+                        'x_combo_bike_move_id': new_bike_move.id,
+                        'sale_line_id': acc_move.sale_line_id.id,
+                        'group_id': acc_move.group_id.id,
+                        'origin': acc_move.origin,
+                        'partner_id': acc_move.partner_id.id,
+                    })
+                    if 'bom_line_id' in acc_move._fields:
+                        vals['bom_line_id'] = acc_move.bom_line_id.id
+                self.env['stock.move'].create(vals)
 
     def _sync_combo_sale_line_product(self, bike_move, new_product_id):
         """Change Bike's Sales-Order-side sync, for the simple/common case:
@@ -1434,6 +1470,16 @@ class StockPicking(models.Model):
                 bike_move.id, bike_move.product_uom_qty,
             )
             return False
+        if bike_sale_line.qty_delivered or bike_sale_line.qty_invoiced:
+            # Part of this line already shipped or billed under the old
+            # colour: renaming it would rewrite that history too.
+            _logger.info(
+                'Change Bike SO-sync SKIPPED on %s: SO line %s already has '
+                'delivered %s / invoiced %s.',
+                self.name, bike_sale_line.id,
+                bike_sale_line.qty_delivered, bike_sale_line.qty_invoiced,
+            )
+            return False
         new_product = self.env['product.product'].browse(new_product_id)
         _logger.info(
             'Change Bike SO-sync APPLYING on %s: SO line %s swapping product '
@@ -1441,10 +1487,16 @@ class StockPicking(models.Model):
             self.name, bike_sale_line.id, bike_sale_line.product_id.display_name,
             new_product.display_name, bike_sale_line.price_unit,
         )
+        # price_unit, discount and taxes are computed from the product in
+        # Odoo 18; write them back in the same call so the agreed combo
+        # price stays exactly as it was.
         bike_sale_line.write({
             'product_id': new_product_id,
             'product_uom': new_product.uom_id.id,
             'name': new_product.display_name,
+            'price_unit': bike_sale_line.price_unit,
+            'discount': bike_sale_line.discount,
+            'tax_id': [Command.set(bike_sale_line.tax_id.ids)],
         })
         return True
 

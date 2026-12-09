@@ -9,6 +9,21 @@ from .ckd_part_allocation import choose_candidate
 class StockMove(models.Model):
     _inherit = 'stock.move'
 
+    # Change Bike (split case): when one unit of a multi-bike combo line
+    # changes colour, its share of the battery cells/charger moves onto its
+    # own accessory moves. Those keep the battery/charger Sales Order line
+    # (so they still count as delivered) and point here at the new-colour
+    # bike move they ship with — see stock.picking._combo_accessory_moves().
+    x_combo_bike_move_id = fields.Many2one(
+        'stock.move', string='Ships With Bike Move',
+        index='btree_not_null', ondelete='set null', readonly=True,
+    )
+
+    def _prepare_merge_moves_distinct_fields(self):
+        # Never merge a Change Bike unit's accessories back into the
+        # original bike's: same product and SO line, different bike.
+        return super()._prepare_merge_moves_distinct_fields() + ['x_combo_bike_move_id']
+
     x_qty_received = fields.Float(
         string='Received',
         digits='Product Unit of Measure',
