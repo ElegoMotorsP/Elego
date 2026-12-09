@@ -17,6 +17,12 @@ rather than leaving an invalid value in the column.
 """
 from odoo import api, fields, models
 from odoo.exceptions import UserError
+from odoo.osv import expression
+
+# A claim in one of these is finished; a new claim on the same part is a new claim.
+CLOSED_CLAIM_STATES = (
+    'completed', 'rejected', 'cancelled', 'closed', 'failed_part_returned_scrapped',
+)
 
 
 class WarrantyClaimConnectExtension(models.Model):
@@ -179,3 +185,78 @@ class WarrantyClaimConnectExtension(models.Model):
         self.write(vals)
         self.write({'state': self._state_after_dealer_steps()})
         self.message_post(body=f'Dealer recorded failed-part action: {action}.')
+
+
+class WarrantyRegistrationConnectExtension(models.Model):
+    """Un-registration of a sold bike's warranty when the dealer's sale is
+    returned or cancelled in Elego Connect (POST /elegomotors/warranty/unregister,
+    connect_warranty_api.py) — the inverse of POST /elegomotors/warranty/register.
+
+    Nothing is deleted: the registrations move to the new 'unregistered'
+    state with who / when / why kept on them and in their chatter. The bike
+    can then be registered again for its next sale (the register override in
+    connect_warranty_api.py ignores unregistered rows when it checks
+    already_registered). Unlike 'voided' (HQ cancelling a warranty that
+    stays sold), 'unregistered' means the sale itself was undone.
+    """
+    _inherit = 'elegomotors.warranty.registration'
+
+    state = fields.Selection(selection_add=[
+        ('unregistered', 'Unregistered'),
+    ], ondelete={
+        # If this module is ever uninstalled, an unregistered warranty must not
+        # come back to life as 'active' (the base default): it becomes voided.
+        'unregistered': 'set voided',
+    })
+    warranty_status = fields.Selection(selection_add=[
+        ('unregistered', 'Unregistered'),
+    ])
+
+    unregistered_at = fields.Datetime(string='Unregistered On', copy=False, readonly=True)
+    unregistered_by = fields.Char(
+        string='Unregistered By', copy=False, readonly=True,
+        help='The person who returned / cancelled the sale in Elego Connect.',
+    )
+    unregister_reason = fields.Char(string='Unregister Reason', copy=False, readonly=True)
+    unregister_client_id = fields.Char(
+        string='Unregistered Via', copy=False, readonly=True,
+        help='The API client that requested the un-registration.',
+    )
+
+    @api.depends('state', 'end_date')
+    def _compute_warranty_status(self):
+        super()._compute_warranty_status()
+        for rec in self:
+            if rec.state == 'unregistered':
+                rec.warranty_status = 'unregistered'
+
+    @api.model
+    def _search_warranty_status(self, operator, value):
+        domain = super()._search_warranty_status(operator, value)
+        values = value if isinstance(value, (list, tuple)) else [value]
+        negate = operator in ('!=', 'not in')
+        if ('unregistered' in values) != negate:
+            return expression.OR([domain, [('state', '=', 'unregistered')]])
+        return domain
+
+    def connect_unregister(self, reason, actor_label=None, client_id=None):
+        """Mark these (active) registrations unregistered and note it on each.
+        Returns the open claims on them (a warning for the caller — the claims
+        themselves are left as they are)."""
+        now = fields.Datetime.now()
+        self.write({
+            'state': 'unregistered',
+            'unregistered_at': now,
+            'unregistered_by': actor_label or False,
+            'unregister_reason': reason,
+            'unregister_client_id': client_id or False,
+        })
+        author = self.env.ref('base.user_root').sudo().partner_id
+        by = f' by {actor_label}' if actor_label else ''
+        for rec in self:
+            rec.message_post(
+                body=f'Warranty unregistered via Elego Connect{by}: {reason}',
+                author_id=author.id,
+                message_type='comment', subtype_xmlid='mail.mt_comment',
+            )
+        return self.claim_ids.filtered(lambda c: c.state not in CLOSED_CLAIM_STATES)

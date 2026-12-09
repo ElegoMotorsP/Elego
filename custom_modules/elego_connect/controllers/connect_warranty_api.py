@@ -16,14 +16,12 @@ from odoo.addons.elegomotors_setup.controllers.warranty_api import (
     WarrantyApiController,
     _json_response,
     _parse_json_body,
+    _registration_payload,
     _require_bearer_token,
     _log,
 )
 
-# A claim in one of these is finished; a new claim on the same part is a new claim.
-CLOSED_CLAIM_STATES = (
-    'completed', 'rejected', 'cancelled', 'closed', 'failed_part_returned_scrapped',
-)
+from ..models.warranty_extension import CLOSED_CLAIM_STATES
 
 
 def _ilike_exact(value):
@@ -45,6 +43,26 @@ def find_lot(env, identifier):
         if lot:
             return lot
     return Lot
+
+
+def _utc_iso(value):
+    """A naive-UTC Odoo Datetime as ISO 8601 with a Z, or None."""
+    return value.isoformat() + 'Z' if value else None
+
+
+def split_unregistered(registrations):
+    """(current, unregistered) for all the registrations of one bike.
+
+    `unregistered` are the rows a returned / cancelled sale left behind;
+    `current` are the rows of the bike's sale since then (created after the
+    last un-registration) — or every row when the bike was never
+    unregistered. The rows of an undone sale that were already voided or
+    replaced are history and in neither set."""
+    unregistered = registrations.filtered(lambda r: r.state == 'unregistered')
+    if not unregistered:
+        return registrations, unregistered
+    last = max(unregistered.ids)
+    return registrations.filtered(lambda r: r.id > last), unregistered
 
 
 class ConnectWarrantyApiExtension(http.Controller):
@@ -305,9 +323,105 @@ class ConnectWarrantyApiExtension(http.Controller):
             } for rule in rules],
         })
 
+    # --- Un-register — the inverse of POST /elegomotors/warranty/register ---
+    # The dealer's sale of the bike was returned or cancelled in Elego
+    # Connect, so its warranty must stop (docs/38 Phase 3 §4 in the app's
+    # repo). Nothing is deleted: the active registrations move to state
+    # 'unregistered' with who / when / why (WarrantyRegistrationConnectExtension),
+    # and the bike can be registered again for its next sale. Business
+    # outcomes are HTTP 200 + {"error": ...}, like register.
+    @http.route(
+        '/elegomotors/warranty/unregister', type='http', auth='public',
+        methods=['POST'], csrf=False,
+    )
+    def unregister(self, **kwargs):
+        client, error_response = _require_bearer_token()
+        if error_response:
+            return error_response
+        body, error_response = _parse_json_body()
+        if error_response:
+            return error_response
+
+        chassis_input = (body.get('chassisNumber') or '').strip()
+        dealer_code = (body.get('dealerCode') or '').strip()
+        invoice_number = (body.get('invoiceNumber') or '').strip()
+        reason = (body.get('reason') or '').strip()
+        actor_label = (body.get('actorLabel') or '').strip()
+
+        missing = [
+            name for name, val in [
+                ('chassisNumber', chassis_input), ('dealerCode', dealer_code), ('reason', reason),
+            ] if not val
+        ]
+        if missing:
+            _log(client.client_id, 'unregister', chassis_input, 'missing_fields')
+            return _json_response({'error': 'missing_fields', 'fields': missing}, status=400)
+
+        env = request.env
+        # The lot name register stores, or the frame chassis, any case.
+        lot = find_lot(env, chassis_input)
+        if not lot:
+            _log(client.client_id, 'unregister', chassis_input, 'invalid_chassis_number')
+            return _json_response({'error': 'invalid_chassis_number'})
+        chassis_number = lot.name
+
+        dealer = env['res.partner'].sudo().search([('x_dealer_code', '=', dealer_code)], limit=1)
+        if not dealer:
+            _log(client.client_id, 'unregister', chassis_number, 'invalid_dealer_code')
+            return _json_response({'error': 'invalid_dealer_code'})
+
+        registrations = env['elegomotors.warranty.registration'].sudo().search(
+            [('chassis_number', '=', chassis_number)], order='id'
+        )
+        current, unregistered = split_unregistered(registrations)
+        active = current.filtered(lambda r: r.state == 'active')
+        if not active:
+            if unregistered and not current:
+                # A retry after a lost response lands here too: treat it as done.
+                last = max(unregistered, key=lambda r: r.id)
+                _log(client.client_id, 'unregister', chassis_number, 'already_unregistered')
+                return _json_response({
+                    'error': 'already_unregistered',
+                    'chassisNumber': chassis_number,
+                    'unregisteredAt': _utc_iso(last.unregistered_at),
+                })
+            _log(client.client_id, 'unregister', chassis_number, 'not_registered')
+            resp = {'error': 'not_registered'}
+            if current:
+                states = ', '.join(sorted(set(current.mapped('state'))))
+                resp['message'] = f'No active warranty registration for this bike ({states}).'
+            return _json_response(resp)
+
+        if active.filtered(lambda r: r.dealer_id != dealer):
+            _log(client.client_id, 'unregister', chassis_number, 'dealer_mismatch')
+            return _json_response({
+                'error': 'dealer_mismatch',
+                'message': 'This bike\'s warranty is registered to another dealer.',
+            })
+
+        if invoice_number and active.filtered(
+            lambda r: (r.invoice_number or '').strip().upper() != invoice_number.upper()
+        ):
+            _log(client.client_id, 'unregister', chassis_number, 'invoice_mismatch')
+            return _json_response({
+                'error': 'invoice_mismatch',
+                'message': 'This bike\'s warranty is registered against another retail invoice.',
+            })
+
+        open_claims = active.connect_unregister(reason, actor_label=actor_label, client_id=client.client_id)
+        _log(client.client_id, 'unregister', chassis_number, f'{len(active)} components unregistered')
+        return _json_response({
+            'chassisNumber': chassis_number,
+            'unregisteredAt': _utc_iso(active[0].unregistered_at),
+            'registrations': [_registration_payload(r) for r in active],
+            'openClaims': [
+                {'claimNumber': c.claim_number, 'status': c.state} for c in open_claims
+            ],
+        })
+
 
 class ConnectWarrantyClaimApi(WarrantyApiController):
-    """Overrides two elegomotors_setup routes (same URLs) for Elego Connect.
+    """Overrides four elegomotors_setup routes (same URLs) for Elego Connect.
 
     POST /elegomotors/warranty/claims — when the caller names the filing dealer
     (dealerCode), the claim is that dealer's (E2E-1205 AS-04, product decision 3:
@@ -320,6 +434,12 @@ class ConnectWarrantyClaimApi(WarrantyApiController):
 
     GET /elegomotors/warranty/claims/<n> — adds the dealer steps after dispatch
     (deliveryConfirmed, failedPartAction) and both dealers.
+
+    POST /elegomotors/warranty/register and /status — a bike whose sale was
+    unregistered (POST /elegomotors/warranty/unregister above) can be
+    registered again for its next sale, and status shows only the current
+    sale's registrations. A bike never unregistered runs the original routes
+    unchanged (already_registered stays exactly as it was).
     """
 
     @http.route()
@@ -419,4 +539,97 @@ class ConnectWarrantyClaimApi(WarrantyApiController):
             'sellingDealerCode': claim.selling_dealer_id.x_dealer_code or None,
             'deliveryConfirmed': claim._delivery_confirmed(),
             'failedPartAction': claim.failed_part_action or None,
+        })
+
+    @http.route()
+    def register(self, **kwargs):
+        client, error_response = _require_bearer_token()
+        if error_response:
+            return error_response
+        body, error_response = _parse_json_body()
+        if error_response:
+            return error_response
+
+        chassis_number = (body.get('chassisNumber') or '').strip()
+        Registration = request.env['elegomotors.warranty.registration'].sudo()
+        registrations = Registration.search([('chassis_number', '=', chassis_number)]) if chassis_number else Registration
+        current, unregistered = split_unregistered(registrations)
+        if not unregistered or current:
+            # Never unregistered, or already registered again since: the
+            # original route (and its already_registered check) as is.
+            return super().register(**kwargs)
+
+        # Every registration of this bike belongs to a sale that was returned
+        # or cancelled: register it for the new sale. Same checks and
+        # response as the original route.
+        dealer_code = (body.get('dealerCode') or '').strip()
+        invoice_number = (body.get('invoiceNumber') or '').strip()
+        invoice_date = (body.get('invoiceDate') or '').strip()
+        customer_name = (body.get('customerName') or '').strip()
+        customer_mobile = (body.get('customerMobile') or '').strip()
+        missing = [
+            name for name, val in [
+                ('dealerCode', dealer_code), ('invoiceNumber', invoice_number),
+                ('invoiceDate', invoice_date), ('customerName', customer_name),
+                ('customerMobile', customer_mobile),
+            ] if not val
+        ]
+        if missing:
+            _log(client.client_id, 'register', chassis_number, 'missing_fields')
+            return _json_response({'error': 'missing_fields', 'fields': missing}, status=400)
+
+        env = request.env
+        lot = env['stock.lot'].sudo().search([('name', '=', chassis_number)], limit=1)
+        if not lot:
+            _log(client.client_id, 'register', chassis_number, 'invalid_chassis_number')
+            return _json_response({'error': 'invalid_chassis_number'})
+        dealer = env['res.partner'].sudo().search([('x_dealer_code', '=', dealer_code)], limit=1)
+        if not dealer:
+            _log(client.client_id, 'register', chassis_number, 'invalid_dealer_code')
+            return _json_response({'error': 'invalid_dealer_code'})
+
+        created = Registration._register_bike(
+            lot, dealer, customer_name, customer_mobile, invoice_number, invoice_date,
+        )
+        author = env.ref('base.user_root').sudo().partner_id
+        for rec in created:
+            rec.message_post(
+                body='Registered again for a new sale; the earlier registration of '
+                     'this bike was unregistered when its sale was returned or cancelled.',
+                author_id=author.id,
+            )
+        _log(client.client_id, 'register', chassis_number,
+             f'{len(created)} components registered (re-registration)')
+        return _json_response({
+            'chassisNumber': chassis_number,
+            'registrations': [_registration_payload(r) for r in created],
+        })
+
+    @http.route()
+    def status(self, **kwargs):
+        client, error_response = _require_bearer_token()
+        if error_response:
+            return error_response
+        body, error_response = _parse_json_body()
+        if error_response:
+            return error_response
+
+        chassis_number = (body.get('chassisNumber') or '').strip()
+        if not chassis_number:
+            return super().status(**kwargs)
+        registrations = request.env['elegomotors.warranty.registration'].sudo().search(
+            [('chassis_number', '=', chassis_number)]
+        )
+        current, unregistered = split_unregistered(registrations)
+        if not unregistered:
+            return super().status(**kwargs)
+
+        _log(client.client_id, 'status', chassis_number,
+             f'{len(current)} found ({len(unregistered)} unregistered)')
+        if not current:
+            # The bike's sale was undone: it has no warranty now.
+            return _json_response({'error': 'not_registered', 'unregistered': True})
+        return _json_response({
+            'chassisNumber': chassis_number,
+            'registrations': [_registration_payload(r) for r in current],
         })

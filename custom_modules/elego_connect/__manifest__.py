@@ -1,6 +1,6 @@
 {
     'name': 'Elego Connect',
-    'version': '18.0.1.3.0',
+    'version': '18.0.1.4.0',
     'category': 'Manufacturing',
     'summary': 'API integration layer for the Elego Connect app (Dealer/Customer/HQ)',
     'description': """
@@ -43,6 +43,15 @@
           stock, approved backlog, open MOs, trailing production rate, BoM
           material and open PO receipt dates (doc/delivery-estimate-api-plan.md
           in the ERP repo). Optional debug trace behind a system parameter.
+        - v18.0.1.4.0 (dealer books, one purchase bill per posted Elego
+          invoice): the order status payload adds the SO's invoiceStatus and,
+          per invoice / credit note, moveType, reversedMoveId, amountUntaxed,
+          amountTax and its product lines (also credit notes that reverse
+          one of the order's invoices without being linked to its lines).
+          POST /elegomotors/warranty/unregister marks a bike's warranty
+          unregistered when its sale is returned or cancelled (who / when /
+          why kept, nothing deleted); the bike can then be registered again,
+          and /warranty/status shows only the current sale's registrations.
     """,
     'author': 'ElegoMotors',
     'depends': ['elegomotors_setup'],
@@ -52,6 +61,7 @@
         'views/connect_menu.xml',
         'views/delivery_estimate_views.xml',
         'views/warranty_claim_views.xml',
+        'views/warranty_registration_views.xml',
     ],
     'installable': True,
     'application': False,
