@@ -323,24 +323,12 @@ class SaleOrderLineTracking(models.Model):
     x_trk_delivery_status = fields.Char(
         string='Delivery Status', compute='_compute_x_trk_delivery_status', store=True)
 
-    def _x_trk_kit_bom(self):
-        """The kit (phantom) BOM a battery-pack line was delivered by, else an
-        empty recordset. A kit ships as its components (5 cells per pack), so
-        its moves must be counted in whole packs, not added up as cells."""
-        self.ensure_one()
-        boms = self.move_ids.filtered(lambda m: m.state != 'cancel').bom_line_id.bom_id
-        return boms.filtered(lambda b: b.type == 'phantom' and (
-            b.product_id == self.product_id
-            or (b.product_tmpl_id == self.product_id.product_tmpl_id and not b.product_id)))[:1]
-
-    @api.depends('move_ids.state', 'move_ids.quantity', 'move_ids.location_dest_id', 'move_ids.location_id',
-                 'move_ids.bom_line_id')
+    @api.depends('move_ids.state', 'move_ids.quantity', 'move_ids.location_dest_id', 'move_ids.location_id')
     def _compute_x_trk_dispatch(self):
         for line in self:
             delivered = returned = 0.0
             do_names, dispatch_dates = [], []
-            done_moves = line.move_ids.filtered(lambda m: m.state == 'done')
-            for move in done_moves:
+            for move in line.move_ids.filtered(lambda m: m.state == 'done'):
                 qty = move.product_uom._compute_quantity(move.quantity, line.product_uom)
                 if move.location_dest_id.usage == 'customer':
                     delivered += qty
@@ -350,28 +338,10 @@ class SaleOrderLineTracking(models.Model):
                         dispatch_dates.append(move.date)
                 elif move.location_id.usage == 'customer':
                     returned += qty
-            kit_bom = line._x_trk_kit_bom()
-            if kit_bom:
-                delivered = line._x_trk_kit_qty(
-                    kit_bom, done_moves.filtered(lambda m: not m.scrapped),
-                    lambda m: m.location_dest_id.usage == 'customer')
-                returned = line._x_trk_kit_qty(
-                    kit_bom, done_moves.filtered(lambda m: not m.scrapped),
-                    lambda m: m.location_id.usage == 'customer')
             line.x_trk_gross_delivered_qty = delivered
             line.x_trk_return_qty = returned
             line.x_trk_do_refs = ', '.join(dict.fromkeys(do_names))
             line.x_trk_dispatch_date = max(dispatch_dates) if dispatch_dates else False
-
-    def _x_trk_kit_qty(self, kit_bom, moves, counted):
-        """Whole kits covered by the component moves `counted` selects (mrp's
-        own kit maths: the lowest components-shipped / components-per-kit)."""
-        self.ensure_one()
-        order_qty = self.product_uom._compute_quantity(self.product_uom_qty, kit_bom.product_uom_id)
-        kits = moves._compute_kit_quantities(
-            self.product_id, order_qty, kit_bom,
-            {'incoming_moves': counted, 'outgoing_moves': lambda m: False})
-        return kit_bom.product_uom_id._compute_quantity(kits, self.product_uom)
 
     @api.depends('product_uom_qty', 'qty_delivered', 'order_id.state')
     def _compute_x_trk_pending_dispatch(self):
