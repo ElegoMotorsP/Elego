@@ -1649,30 +1649,44 @@ class StockPicking(models.Model):
 
         One replacement line per original line and colour: a later
         backorder reuses it, so nothing is created or billed twice. Only
-        moves that ship in this validation (quantity > 0) are linked; the
-        rest keep their source line and are linked when they ship.
+        what is actually picked (scanned) in this validation counts, as
+        only that ships (Odoo puts the rest on the backorder): a reserved
+        but unscanned bike is not linked, no ordered unit moves and no note
+        is posted until it ships. When part of a move ships, the remainder
+        Odoo splits into the backorder keeps the replacement line, and its
+        ordered unit moves when it ships.
+
+        The agreed price is kept as a manually set price (Odoo 18:
+        technical_price_unit holds the price Odoo would compute, price_unit
+        the agreed one), so a later quantity edit does not reset it to the
+        list price.
         """
         SaleLine = self.env['sale.order.line'].with_context(skip_procurement=True)
         for picking in self.filtered(lambda p: p.picking_type_code == 'outgoing' and p.sale_id):
             order = picking.sale_id
             for move in picking.move_ids.filtered(
-                lambda m: m.x_change_bike_source_line_id and not m.sale_line_id
+                lambda m: m.x_change_bike_source_line_id
+                and (not m.sale_line_id
+                     or m.sale_line_id.x_replaces_line_id == m.x_change_bike_source_line_id)
                 and m.state not in ('done', 'cancel')
-                and float_compare(m.quantity, 0, precision_rounding=m.product_uom.rounding) > 0
+                and m.picked
             ):
                 source = move.x_change_bike_source_line_id
                 if source.order_id != order:
+                    continue
+                shipped = move._get_picked_quantity()
+                if float_compare(shipped, 0, precision_rounding=move.product_uom.rounding) <= 0:
                     continue
                 if move.product_id == source.product_id:
                     # Changed back to the colour that was ordered.
                     move.sale_line_id = source
                     continue
-                qty = move.product_uom._compute_quantity(move.product_uom_qty, source.product_uom)
+                qty = move.product_uom._compute_quantity(shipped, source.product_uom)
                 rounding = source.product_uom.rounding
                 floor = max(source.qty_delivered, source.qty_invoiced)
                 move_ordered = not order.locked and float_compare(
                     source.product_uom_qty - qty, floor, precision_rounding=rounding) >= 0
-                replacement = order.order_line.filtered(
+                replacement = move.sale_line_id or order.order_line.filtered(
                     lambda l: l.x_replaces_line_id == source and l.product_id == move.product_id)[:1]
                 agreed = {
                     'price_unit': source.price_unit,
@@ -1685,6 +1699,8 @@ class StockPicking(models.Model):
                         'product_uom': source.product_uom.id,
                         'product_uom_qty': qty if move_ordered else 0.0,
                         'tax_id': [Command.set(source.tax_id.ids)],
+                        'technical_price_unit': self._change_bike_computed_price(
+                            order, move.product_id, source.product_uom, qty),
                         'x_replaces_line_id': source.id,
                         'sequence': max(order.order_line.mapped('sequence'), default=0) + 1,
                     }))
@@ -1698,6 +1714,19 @@ class StockPicking(models.Model):
                         x_change_bike_moved_qty=source.x_change_bike_moved_qty + qty,
                     ))
                 picking._post_change_bike_replacement_note(source, replacement, qty, move_ordered)
+
+    def _change_bike_computed_price(self, order, product, uom, qty):
+        """The unit price Odoo itself would give this product on this order
+        (pricelist, fiscal position). Stored as the replacement line's
+        technical_price_unit so Odoo treats the agreed price as manually set
+        and keeps it when the ordered quantity is edited later."""
+        probe = self.env['sale.order.line'].new({
+            'order_id': order.id,
+            'product_id': product.id,
+            'product_uom': uom.id,
+            'product_uom_qty': qty or 1.0,
+        })
+        return probe.price_unit
 
     def _post_change_bike_replacement_note(self, source, replacement, qty, moved):
         self.ensure_one()
@@ -1723,8 +1752,10 @@ class StockPicking(models.Model):
                 f'because {reason}: the original line ({source.product_id.display_name}) still '
                 f'shows {source.product_uom_qty:g} ordered, including {qty:g} unit(s) that will '
                 f'never be delivered, and the replacement line shows 0 ordered. Bikes are invoiced '
-                f'on delivered quantity, so the undelivered unit(s) will not be invoiced; '
-                f'unlock the order to adjust the quantities if needed.'
+                f'on delivered quantity, so the undelivered unit(s) will not be invoiced. '
+                f'If the order is unlocked to correct the quantities, re-check the unit '
+                f'price of the original line afterwards: Odoo can reset it to the list '
+                f'price when its quantity is edited (the replacement line keeps its price).'
             )
         order.message_post(body=Markup(body), message_type='comment',
                            subtype_xmlid='mail.mt_comment')

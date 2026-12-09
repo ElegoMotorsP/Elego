@@ -23,10 +23,12 @@ Runs as Amit (Store), like TestBikeDeliveryInvoiceGate.
     odoo-bin -d <db> -u elegomotors_setup --test-enable --test-tags /elegomotors_setup:TestChangeBikeSoLink --stop-after-init
 """
 from odoo import Command
+from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
 
 PRICE = 49047.62
 OTHER_PRICE = 30000.00
+AGREED = 41000.00  # a combo price below the bike's list price (PRICE)
 
 
 @tagged('post_install', '-at_install')
@@ -358,8 +360,9 @@ class TestChangeBikeSoLink(TransactionCase):
         self._scan(delivery, self.lots[self.black][0])
         self.assertTrue(self._validate(delivery, backorder=True))
         black_line = self._replacement(order, red_line)
-        self.assertEqual((black_line.product_uom_qty, black_line.qty_delivered), (2, 1))
-        self.assertEqual(red_line.product_uom_qty, 1)
+        # Only the shipped unit moves now; the other moves when it ships.
+        self.assertEqual((black_line.product_uom_qty, black_line.qty_delivered), (1, 1))
+        self.assertEqual(red_line.product_uom_qty, 2)
 
         backorder = order.picking_ids.filtered(lambda p: p.backorder_id == delivery)
         self._scan(backorder, self.lots[self.black][1])
@@ -437,3 +440,108 @@ class TestChangeBikeSoLink(TransactionCase):
         self.assertEqual(self._bike_invoice_lines(second).product_id, self.black)
         self.assertAlmostEqual(first.amount_total + second.amount_total, agreed_total, delta=0.02)
         self.assertEqual(sum(order.order_line.mapped('qty_to_invoice')), 0)
+
+    # -- only scanned bikes count; the agreed price survives qty edits ----
+
+    def _reserved_black_lot(self, picking):
+        move = picking.move_ids.filtered(
+            lambda m: m.product_id == self.black and m.state not in ('done', 'cancel'))
+        return move, move.move_line_ids.lot_id
+
+    def _shipped_notes(self, order):
+        return order.message_ids.filtered(lambda m: 'shipped in place of' in (m.body or ''))
+
+    def test_reserved_but_unscanned_changed_bike_stays_on_the_backorder(self):
+        order, delivery = self._order([(self.red, 2)])
+        red_line = self._line(order, self.red)
+        self._change_colour(delivery, self.red, self.black, scanned=False)
+        self._scan(delivery, self.lots[self.red][0])
+        delivery.action_assign()
+        black_move, reserved = self._reserved_black_lot(delivery)
+        self.assertTrue(reserved, 'precondition: the changed Black bike is reserved')
+        self.assertFalse(black_move.picked, 'precondition: ... but not scanned')
+
+        self.assertTrue(self._validate(delivery, backorder=True))
+        self.assertFalse(self._replacement(order, red_line), 'no line before the bike ships')
+        self.assertEqual(red_line.product_uom_qty, 2, 'no ordered unit moved yet')
+        self.assertFalse(self._shipped_notes(order), 'no "shipped" note yet')
+        self.assertNotEqual(black_move.state, 'done')
+        self.assertFalse(black_move.sale_line_id)
+        backorder = order.picking_ids.filtered(lambda p: p.backorder_id == delivery)
+        self.assertIn(black_move, backorder.move_ids)
+
+        self._scan(backorder, reserved[:1])
+        self.assertFalse(self._validate(backorder))
+        black_line = self._replacement(order, red_line)
+        self.assertEqual((black_line.product_uom_qty, black_line.qty_delivered), (1, 1))
+        self.assertEqual((red_line.product_uom_qty, red_line.qty_delivered), (1, 1))
+        self.assertEqual(len(self._shipped_notes(order)), 1)
+        invoice = self._invoice(order)
+        self.assertAlmostEqual(invoice.amount_untaxed, 2 * PRICE, places=2)
+
+    def test_scanned_and_unscanned_changed_bikes_in_one_delivery(self):
+        order, delivery = self._order([(self.red, 3)])
+        red_line = self._line(order, self.red)
+        self._change_colour(delivery, self.red, self.black, scanned=False)
+        self._change_colour(delivery, self.red, self.black, scanned=False)
+        delivery.action_assign()
+        black_move, reserved = self._reserved_black_lot(delivery)
+        self.assertEqual(len(reserved), 2, 'precondition: both Black bikes reserved')
+        self._scan(delivery, reserved[0])
+        self._scan(delivery, self.lots[self.red][0])
+
+        self.assertTrue(self._validate(delivery, backorder=True))
+        black_line = self._replacement(order, red_line)
+        self.assertEqual((black_line.product_uom_qty, black_line.qty_delivered), (1, 1))
+        self.assertEqual((red_line.product_uom_qty, red_line.qty_delivered), (2, 1))
+        self.assertEqual(len(self._shipped_notes(order)), 1)
+
+        backorder = order.picking_ids.filtered(lambda p: p.backorder_id == delivery)
+        self._scan(backorder, reserved[1])
+        self.assertFalse(self._validate(backorder))
+        self.assertEqual(len(self._replacement(order, red_line)), 1, 'no duplicate replacement line')
+        self.assertEqual((black_line.product_uom_qty, black_line.qty_delivered), (2, 2))
+        self.assertEqual((red_line.product_uom_qty, red_line.qty_delivered), (1, 1))
+        invoice = self._invoice(order)
+        self.assertAlmostEqual(invoice.amount_untaxed, 3 * PRICE, places=2)
+        self.assertEqual(sum(order.order_line.mapped('qty_to_invoice')), 0)
+
+    def test_replacement_keeps_agreed_price_when_quantity_is_edited(self):
+        order, delivery = self._order([(self.red, 2, AGREED, 5.0)])
+        red_line = self._line(order, self.red)
+        self._change_colour(delivery, self.red, self.black, scanned=False)
+        self._scan(delivery, self.lots[self.black][0])
+        self.assertTrue(self._validate(delivery, backorder=True), 'Red still to ship')
+        black_line = self._replacement(order, red_line)
+        self.assertAlmostEqual(black_line.technical_price_unit, PRICE, places=2,
+                               msg='Odoo\'s own price recorded, so the agreed one counts as manual')
+
+        for qty in (2, 1):  # partly delivered, unlocked, nothing invoiced yet
+            black_line.write({'product_uom_qty': qty})
+            self.assertAlmostEqual(black_line.price_unit, AGREED, places=2)
+            self.assertEqual(black_line.discount, 5.0)
+            self.assertEqual(black_line.tax_id, red_line.tax_id)
+        invoice = self._invoice(order)
+        self.assertAlmostEqual(invoice.amount_untaxed, AGREED * 0.95, places=2)
+
+    def test_locked_replacement_is_never_forced_and_keeps_price_after_unlock(self):
+        order, delivery = self._order([(self.red, 2, AGREED, 5.0)])
+        order.action_lock()
+        red_line = self._line(order, self.red)
+        self._change_colour(delivery, self.red, self.black, scanned=False)
+        self._scan(delivery, self.lots[self.red][0])
+        self._scan(delivery, self.lots[self.black][0])
+        self.assertFalse(self._validate(delivery))
+        black_line = self._replacement(order, red_line)
+        self.assertEqual((black_line.product_uom_qty, black_line.price_unit, black_line.discount),
+                         (0, AGREED, 5.0))
+        with self.assertRaises(UserError):
+            black_line.write({'product_uom_qty': 1})
+        self.assertTrue(order.locked)
+
+        order.action_unlock()  # what Accounts would do to tidy the quantities
+        black_line.write({'product_uom_qty': 1})
+        self.assertAlmostEqual(black_line.price_unit, AGREED, places=2)
+        self.assertEqual(black_line.discount, 5.0)
+        invoice = self._invoice(order)
+        self.assertAlmostEqual(invoice.amount_untaxed, 2 * AGREED * 0.95, places=2)
