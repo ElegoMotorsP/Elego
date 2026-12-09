@@ -19,10 +19,21 @@ class StockMove(models.Model):
         index='btree_not_null', ondelete='set null', readonly=True,
     )
 
+    # Change Bike: the Sales Order line this bike was ordered on. Odoo
+    # (sale_stock) drops the move's sale_line_id once its product no longer
+    # matches the line, so the original line is kept here; on validation the
+    # picking adds the replacement line at that line's agreed combo price
+    # (StockPicking._link_change_bike_replacement_lines). Copied to backorders.
+    x_change_bike_source_line_id = fields.Many2one(
+        'sale.order.line', string='Changed From SO Line',
+        index='btree_not_null', ondelete='set null', readonly=True,
+    )
+
     def _prepare_merge_moves_distinct_fields(self):
         # Never merge a Change Bike unit's accessories back into the
         # original bike's: same product and SO line, different bike.
-        return super()._prepare_merge_moves_distinct_fields() + ['x_combo_bike_move_id']
+        return super()._prepare_merge_moves_distinct_fields() + [
+            'x_combo_bike_move_id', 'x_change_bike_source_line_id']
 
     x_qty_received = fields.Float(
         string='Received',

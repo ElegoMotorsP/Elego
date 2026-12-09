@@ -224,6 +224,18 @@ class SaleOrderLineCombo(models.Model):
     x_is_combo_item = fields.Boolean(
         string='Included In Combo', default=False, copy=False,
     )
+    # Change Bike: the replacement line (new colour) points at the line the
+    # bike was ordered on; that line counts the ordered units moved off it.
+    x_replaces_line_id = fields.Many2one(
+        'sale.order.line', string='Replaces Line (Change Bike)',
+        readonly=True, copy=False, index='btree_not_null', ondelete='set null',
+    )
+    x_change_bike_moved_qty = fields.Float(
+        string='Moved By Change Bike', readonly=True, copy=False,
+        digits='Product Unit of Measure',
+        help='Ordered units moved to a replacement line because the bike '
+             'was changed to another colour on the delivery.',
+    )
 
     def _prepare_invoice_line(self, **optional_values):
         vals = super()._prepare_invoice_line(**optional_values)

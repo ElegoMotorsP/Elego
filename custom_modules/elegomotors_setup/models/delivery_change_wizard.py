@@ -206,6 +206,10 @@ class DeliveryChangeWizard(models.TransientModel):
                     line.move_line_id.unlink()
                 units_remaining_before_this = move_qty_before - units_already_consumed
                 units_consumed_by_move[move.id] = units_already_consumed + 1
+                # The SO line this unit was ordered on (kept through earlier
+                # changes): its agreed combo price is applied to the
+                # replacement line on validation.
+                source_line = move.sale_line_id or move.x_change_bike_source_line_id
                 if units_remaining_before_this <= 1:
                     # Common case: this move demands exactly this one unit —
                     # swap its product in place, on the SAME move record, so
@@ -253,6 +257,8 @@ class DeliveryChangeWizard(models.TransientModel):
                     # _scan_bike_unit() creates a fresh line (correctly
                     # carrying the new product) if none is found.
                     move.move_line_ids.filtered(lambda ml: ml.qty_done <= 0).unlink()
+                    if not move.sale_line_id and source_line:
+                        move.x_change_bike_source_line_id = source_line
                     # The SO line sync above keeps the line (and its combo
                     # pricing) following the swap — safe only because the
                     # SO line covers exactly this one unit and nothing of
@@ -285,6 +291,7 @@ class DeliveryChangeWizard(models.TransientModel):
                         lambda m: m.product_id == line.new_product_id
                         and m.state not in ('done', 'cancel')
                         and not m.sale_line_id
+                        and m.x_change_bike_source_line_id == source_line
                     )[:1]
                     if new_move:
                         new_move.product_uom_qty += 1
@@ -300,6 +307,7 @@ class DeliveryChangeWizard(models.TransientModel):
                             'picking_type_id': self.picking_id.picking_type_id.id,
                             'company_id': self.picking_id.company_id.id,
                             'state': 'confirmed',
+                            'x_change_bike_source_line_id': source_line.id,
                         })
                     self.picking_id._shift_combo_accessories(move, move_qty_before, 1, new_bike_move=new_move)
                     # Splitting a single unit's colour off a multi-unit line

@@ -7,7 +7,7 @@ from urllib.parse import quote
 from markupsafe import Markup
 from odoo import Command, api, fields, models
 from odoo.exceptions import AccessError, UserError
-from odoo.tools import float_compare
+from odoo.tools import float_compare, format_amount
 
 _logger = logging.getLogger(__name__)
 
@@ -1529,11 +1529,11 @@ class StockPicking(models.Model):
             body=Markup(
                 f'<b>Change Bike pricing review needed:</b> a unit on delivery '
                 f'<b>{self.name}</b> was changed to <b>{new_product.display_name}</b>, '
-                f'but the Sales Order line could not be safely auto-updated to '
-                f'match (its quantity covers more than just this delivery, or it '
-                f'has no linked order line). Please verify the invoice will bill '
-                f'the correct colour and combo pricing (including battery/'
-                f'charger) before invoicing this unit.'
+                f'but Odoo does not allow the Sales Order line itself to change '
+                f'colour once it has a delivery. When the delivery is validated a '
+                f'replacement line is added at the original line\'s agreed combo '
+                f'price (a further note will confirm it). Please verify the '
+                f'invoice before invoicing this unit.'
             ),
             message_type='comment',
             subtype_xmlid='mail.mt_comment',
@@ -1603,6 +1603,7 @@ class StockPicking(models.Model):
         the scanned lines (the rest go to a backorder) - so the flag must
         describe what shipped, not the pre-split demand. Not under sudo:
         the scan gate is skipped there, so validation proves no scan."""
+        self._link_change_bike_replacement_lines()
         res = super()._action_done()
         if self.env.su:
             return res
@@ -1613,6 +1614,108 @@ class StockPicking(models.Model):
             if picking._ego_shipped_bikes_all_serialised():
                 picking.x_bike_serials_scanned = True
         return res
+
+    def _link_change_bike_replacement_lines(self):
+        """Change Bike, on validation: give each changed bike that ships now
+        a Sales Order line at the price agreed for the bike it replaces.
+
+        Odoo (sale_stock) unlinks a delivery move from its SO line once its
+        product (colour) no longer matches, and on validation adds a new line
+        for it at the product's list price (or at the price of any other
+        line of that colour), so the agreed combo price was lost. Here, just
+        before Odoo would do that, the move is linked to a replacement line
+        carrying the original line's exact unit price, discount and taxes.
+
+        - Unlocked order: the move's ordered units also move from the
+          original line to the replacement line, so the two lines together
+          hold exactly the original quantity and value.
+        - Locked order (or the original line could not drop below what it
+          has delivered/invoiced): Odoo's lock is respected, the original
+          line keeps its ordered quantity and Accounts gets a note. Bikes
+          are invoiced on delivered quantity, so its undelivered unit is
+          never billed.
+
+        One replacement line per original line and colour: a later
+        backorder reuses it, so nothing is created or billed twice. Only
+        moves that ship in this validation (quantity > 0) are linked; the
+        rest keep their source line and are linked when they ship.
+        """
+        SaleLine = self.env['sale.order.line'].with_context(skip_procurement=True)
+        for picking in self.filtered(lambda p: p.picking_type_code == 'outgoing' and p.sale_id):
+            order = picking.sale_id
+            for move in picking.move_ids.filtered(
+                lambda m: m.x_change_bike_source_line_id and not m.sale_line_id
+                and m.state not in ('done', 'cancel')
+                and float_compare(m.quantity, 0, precision_rounding=m.product_uom.rounding) > 0
+            ):
+                source = move.x_change_bike_source_line_id
+                if source.order_id != order:
+                    continue
+                if move.product_id == source.product_id:
+                    # Changed back to the colour that was ordered.
+                    move.sale_line_id = source
+                    continue
+                qty = move.product_uom._compute_quantity(move.product_uom_qty, source.product_uom)
+                rounding = source.product_uom.rounding
+                floor = max(source.qty_delivered, source.qty_invoiced)
+                move_ordered = not order.locked and float_compare(
+                    source.product_uom_qty - qty, floor, precision_rounding=rounding) >= 0
+                replacement = order.order_line.filtered(
+                    lambda l: l.x_replaces_line_id == source and l.product_id == move.product_id)[:1]
+                agreed = {
+                    'price_unit': source.price_unit,
+                    'discount': source.discount,
+                }
+                if not replacement:
+                    replacement = SaleLine.create(dict(agreed, **{
+                        'order_id': order.id,
+                        'product_id': move.product_id.id,
+                        'product_uom': source.product_uom.id,
+                        'product_uom_qty': qty if move_ordered else 0.0,
+                        'tax_id': [Command.set(source.tax_id.ids)],
+                        'x_replaces_line_id': source.id,
+                        'sequence': max(order.order_line.mapped('sequence'), default=0) + 1,
+                    }))
+                elif move_ordered:
+                    replacement.write(dict(agreed, product_uom_qty=replacement.product_uom_qty + qty))
+                move.sale_line_id = replacement
+                if move_ordered:
+                    source.with_context(skip_procurement=True).write(dict(
+                        agreed,
+                        product_uom_qty=source.product_uom_qty - qty,
+                        x_change_bike_moved_qty=source.x_change_bike_moved_qty + qty,
+                    ))
+                picking._post_change_bike_replacement_note(source, replacement, qty, move_ordered)
+
+    def _post_change_bike_replacement_note(self, source, replacement, qty, moved):
+        self.ensure_one()
+        order = source.order_id
+        price = format_amount(self.env, source.price_unit, order.currency_id)
+        head = (
+            f'<b>Change Bike on {self.name}:</b> {qty:g} x {replacement.product_id.display_name} '
+            f'shipped in place of {source.product_id.display_name}. Replacement line added at the '
+            f'agreed price of the original line: {price} per unit, discount {source.discount:g}%, '
+            f'taxes {", ".join(source.tax_id.mapped("name")) or "none"}.'
+        )
+        if moved:
+            body = (
+                f'{head} {qty:g} ordered unit(s) moved from the original line (now ordered '
+                f'{source.product_uom_qty:g}) to the replacement line (now ordered '
+                f'{replacement.product_uom_qty:g}). The order total is unchanged.'
+            )
+        else:
+            reason = ('the order is locked' if order.locked else
+                      'the original line has already delivered/invoiced that many units')
+            body = (
+                f'<b>Accounts review needed:</b> {head} The ordered quantities were not changed '
+                f'because {reason}: the original line ({source.product_id.display_name}) still '
+                f'shows {source.product_uom_qty:g} ordered, including {qty:g} unit(s) that will '
+                f'never be delivered, and the replacement line shows 0 ordered. Bikes are invoiced '
+                f'on delivered quantity, so the undelivered unit(s) will not be invoiced; '
+                f'unlock the order to adjust the quantities if needed.'
+            )
+        order.message_post(body=Markup(body), message_type='comment',
+                           subtype_xmlid='mail.mt_comment')
 
     def _scan_bike_unit(self, barcode):
         """Shared bike-serial scan matching/validation/assignment for an
