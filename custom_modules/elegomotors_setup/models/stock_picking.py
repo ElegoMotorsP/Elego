@@ -1720,13 +1720,7 @@ class StockPicking(models.Model):
         (pricelist, fiscal position). Stored as the replacement line's
         technical_price_unit so Odoo treats the agreed price as manually set
         and keeps it when the ordered quantity is edited later."""
-        probe = self.env['sale.order.line'].new({
-            'order_id': order.id,
-            'product_id': product.id,
-            'product_uom': uom.id,
-            'product_uom_qty': qty or 1.0,
-        })
-        return probe.price_unit
+        return self.env['sale.order.line']._ego_odoo_price(order, product, uom, qty)
 
     def _post_change_bike_replacement_note(self, source, replacement, qty, moved):
         self.ensure_one()

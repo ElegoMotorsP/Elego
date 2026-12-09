@@ -10,3 +10,4 @@ from . import test_bike_delivery_invoice_gate
 from . import test_global_scan_codes
 from . import test_kit_sale_delivered
 from . import test_change_bike_so_link
+from . import test_combo_price_kept
