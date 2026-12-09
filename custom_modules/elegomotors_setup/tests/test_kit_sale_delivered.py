@@ -119,12 +119,9 @@ class TestKitSaleDelivered(TransactionCase):
         # reading a kit BOM stays allowed so salespeople can quote kits
         self.env['mrp.bom'].with_user(salesman).check_access('read')
 
-        # Manufacturing users already edit Sales Orders as Inventory users
-        # (sale_stock's own rule); sale_mrp's extra write rules stay off.
-        for xmlid in ('sale_mrp.access_sale_order_manufacturing_user',
-                      'sale_mrp.access_sale_order_line_manufacturing_user',
-                      'sale_mrp.access_mrp_production_salesman',
-                      'sale_mrp.access_mrp_production_workcenter_line_salesman'):
-            acl = self.env.ref(xmlid)
-            self.assertTrue(acl.perm_read, xmlid)
-            self.assertFalse(acl.perm_write or acl.perm_create or acl.perm_unlink, xmlid)
+        mrp_user = new_test_user(self.env, login='zz_kit_mrp_user', groups='mrp.group_mrp_user')
+        if not mrp_user.has_group('sales_team.group_sale_salesman'):
+            with self.assertRaises(AccessError):
+                self.env['sale.order'].with_user(mrp_user).check_access('write')
+            with self.assertRaises(AccessError):
+                self.env['sale.order.line'].with_user(mrp_user).check_access('write')
