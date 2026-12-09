@@ -38,7 +38,7 @@ class CkdReconciliationController(http.Controller):
         ws.write(3, 1, wizard.status or '')
 
         columns = [
-            ('Kit', 28), ('Part', 40), ('Per Kit', 9), ('Cost Share %', 11), ('Frozen', 8),
+            ('Part', 40), ('Used In', 45), ('Per Kit', 9), ('Cost Share %', 11), ('Frozen', 8),
             ('Ordered', 10), ('Received', 10), ('Kit Value in Stock', 16),
             ('Expected Value', 16), ('Duty / Landed Cost', 16), ('Final Value', 16), ('Note', 40),
         ]
@@ -47,8 +47,10 @@ class CkdReconciliationController(http.Controller):
             ws.write(top, col, title, head)
             ws.set_column(col, col, width)
         for row, line in enumerate(wizard.line_ids, start=top + 1):
-            ws.write(row, 0, line.kit_id.display_name or '', text)
-            ws.write(row, 1, line.product_id.display_name or '', text)
+            # A part shared by several kits on the PO is one merged row, so the
+            # row carries the kit names ("Used In") rather than a single kit.
+            ws.write(row, 0, line.product_id.display_name or '', text)
+            ws.write(row, 1, line.kit_names or '', text)
             ws.write(row, 2, line.qty_per_kit, num)
             ws.write(row, 3, line.cost_share, num)
             ws.write(row, 4, 'Yes' if line.frozen else 'No', text)
