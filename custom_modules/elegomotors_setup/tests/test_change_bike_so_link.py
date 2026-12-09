@@ -143,7 +143,10 @@ class TestChangeBikeSoLink(TransactionCase):
         return order.order_line.filtered(lambda l: l.product_id == product)
 
     def _review_notes(self, order):
-        return order.message_ids.filtered(lambda m: 'pricing review needed' in (m.body or ''))
+        # Posted on the Sales Order, or on the delivery when the bike move
+        # has already lost its SO link (unchanged behaviour).
+        messages = order.message_ids | order.picking_ids.message_ids
+        return messages.filtered(lambda m: 'pricing review needed' in (m.body or ''))
 
     # -- single-bike combo line: colour swapped in place ------------------
 

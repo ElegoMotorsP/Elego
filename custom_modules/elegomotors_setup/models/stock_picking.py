@@ -1470,6 +1470,9 @@ class StockPicking(models.Model):
                 bike_move.id, bike_move.product_uom_qty,
             )
             return False
+        # product_updatable only depends on 'state' in Odoo, so a cached
+        # value can miss a lock/unlock done since: read it fresh.
+        bike_sale_line.invalidate_recordset(['product_updatable'])
         if not bike_sale_line.product_updatable:
             # Odoo itself refuses a product change on this line: the order
             # is locked (Lock Confirmed Sales), or part of the line is
