@@ -1,6 +1,6 @@
 {
     'name': 'ElegoMotors Workflow Setup',
-    'version': '18.0.172.0.0',
+    'version': '18.0.173.0.0',
     'category': 'Manufacturing',
     'summary': 'ElegoMotors EV 2-wheeler end-to-end manufacturing workflow configuration',
     'description': """
@@ -27,6 +27,7 @@
         'mrp',
         'purchase',
         'purchase_mrp',         # kit (phantom) PO lines explode on receipt, priced by cost share (CKD import kits)
+        'sale_mrp',             # kit (phantom) SO lines count as delivered once their components ship (battery packs)
         'stock_landed_costs',   # landed cost: customs duty / charges added to received parts (Bill of Entry)
         'account',
         'sale_management',
@@ -45,6 +46,7 @@
         'security/groups.xml',
         'security/record_rules.xml',
         'security/ir.model.access.csv',
+        'security/sale_mrp_access.xml',
         # store_billing_access.csv is kept on disk as a fallback reference but NOT loaded:
         # Amit retains account.group_account_invoice for model-level access (needed for
         # "Create Invoice" button on SO/Delivery). The ir.rule in record_rules.xml
