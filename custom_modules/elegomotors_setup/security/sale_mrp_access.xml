@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    sale_mrp is installed only so kit (battery-pack) SO lines count as
+    delivered once their cells ship. It also adds access rules ElegoMotors
+    does not use; switch those off so nobody's access changes:
+      - Salespeople: read/create/write Manufacturing Orders, read/create
+        work orders  -> all off
+      - Manufacturing users: write Sales Orders and SO lines -> write off
+        (their read stays; Inventory users already read Sales Orders)
+    Kept: salespeople reading kit BOMs and BOM lines, which sale_mrp's
+    Sales Order line needs to recognise a kit while quoting.
+    MOs raised from a sale run as superuser in Odoo's stock rule, and stored
+    fields such as qty_delivered are recomputed as superuser, so neither
+    needs these rights.
+-->
+<odoo>
+    <record id="sale_mrp.access_mrp_production_salesman" model="ir.model.access">
+        <field name="perm_read" eval="False"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="sale_mrp.access_mrp_production_workcenter_line_salesman" model="ir.model.access">
+        <field name="perm_read" eval="False"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="sale_mrp.access_sale_order_manufacturing_user" model="ir.model.access">
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="sale_mrp.access_sale_order_line_manufacturing_user" model="ir.model.access">
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+</odoo>

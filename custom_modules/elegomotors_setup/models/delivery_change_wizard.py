@@ -206,6 +206,10 @@ class DeliveryChangeWizard(models.TransientModel):
                     line.move_line_id.unlink()
                 units_remaining_before_this = move_qty_before - units_already_consumed
                 units_consumed_by_move[move.id] = units_already_consumed + 1
+                # The SO line this unit was ordered on (kept through earlier
+                # changes): its agreed combo price is applied to the
+                # replacement line on validation.
+                source_line = move.sale_line_id or move.x_change_bike_source_line_id
                 if units_remaining_before_this <= 1:
                     # Common case: this move demands exactly this one unit —
                     # swap its product in place, on the SAME move record, so
@@ -213,6 +217,28 @@ class DeliveryChangeWizard(models.TransientModel):
                     # of zeroing out to 0 and a new line appearing at the
                     # bottom (confirmed live: that was confusing — "should
                     # have taken the same line" as before, just updated).
+                    #
+                    # Sync the Sales Order line FIRST, while the move is
+                    # still linked to it. Odoo's own sale_stock
+                    # StockMove.write() unlinks a move from its SO line
+                    # (sale_line_id = False) the moment the move's product
+                    # differs from the line's; swapping the move first
+                    # therefore always cut the link before the sync could
+                    # see it, so the SO line kept the old colour and the
+                    # unit's battery/charger were never completed with it.
+                    # With the line already on the new colour, the move
+                    # write below matches it and the link stays.
+                    synced = self.picking_id._sync_combo_sale_line_product(
+                        move, line.new_product_id.id
+                    )
+                    if not synced:
+                        # The move is about to lose its SO link (see above).
+                        # Tie its battery/charger moves to it first, while
+                        # the link still finds them, so they keep shipping
+                        # with this bike (they keep their own SO lines).
+                        accessories = self.picking_id._combo_accessory_moves(move)
+                        accessories.filtered(lambda m: not m.x_combo_bike_move_id).write(
+                            {'x_combo_bike_move_id': move.id})
                     move.write({
                         'product_id': line.new_product_id.id,
                         'product_uom': line.new_product_id.uom_id.id,
@@ -231,18 +257,15 @@ class DeliveryChangeWizard(models.TransientModel):
                     # _scan_bike_unit() creates a fresh line (correctly
                     # carrying the new product) if none is found.
                     move.move_line_ids.filtered(lambda ml: ml.qty_done <= 0).unlink()
-                    # Keep the underlying Sales Order line (and its combo
-                    # pricing) following the swap too — previously only the
-                    # delivery move changed, so invoicing kept describing
-                    # the old colour and lost the ₹0/combo-included linkage
-                    # for the battery/charger. Safe here specifically
-                    # because the SO line covers exactly this one unit (the
-                    # method itself checks) — a plain product_id swap, no
-                    # quantity change, so it can't trigger Odoo's own
-                    # re-procurement.
-                    synced = self.picking_id._sync_combo_sale_line_product(
-                        move, line.new_product_id.id
-                    )
+                    if not move.sale_line_id and source_line:
+                        move.x_change_bike_source_line_id = source_line
+                    # The SO line sync above keeps the line (and its combo
+                    # pricing) following the swap — safe only because the
+                    # SO line covers exactly this one unit and nothing of
+                    # it is delivered or invoiced yet (the method checks):
+                    # a plain product swap, no quantity change, so Odoo's
+                    # re-procurement never runs. Otherwise the move loses
+                    # its SO link as before and Accounts is asked to review.
                     if not synced:
                         self.picking_id._flag_change_bike_pricing_review(
                             move, line.new_product_id
@@ -260,13 +283,20 @@ class DeliveryChangeWizard(models.TransientModel):
                     # colour's accessory moves to the new colour's (same rate
                     # _reduce_combo_accessories uses for Reduce Quantity).
                     move.product_uom_qty = max(0, move.product_uom_qty - 1)
+                    # Reuse only a move this wizard split off earlier (no SO
+                    # line of its own). A move of the new colour that belongs
+                    # to another Sales Order line must not be topped up: that
+                    # line would then count one bike more than it ordered.
                     new_move = self.picking_id.move_ids.filtered(
-                        lambda m: m.product_id == line.new_product_id and m.state not in ('done', 'cancel')
+                        lambda m: m.product_id == line.new_product_id
+                        and m.state not in ('done', 'cancel')
+                        and not m.sale_line_id
+                        and m.x_change_bike_source_line_id == source_line
                     )[:1]
                     if new_move:
                         new_move.product_uom_qty += 1
                     else:
-                        self.env['stock.move'].create({
+                        new_move = self.env['stock.move'].create({
                             'name': line.new_product_id.display_name,
                             'picking_id': self.picking_id.id,
                             'product_id': line.new_product_id.id,
@@ -277,8 +307,9 @@ class DeliveryChangeWizard(models.TransientModel):
                             'picking_type_id': self.picking_id.picking_type_id.id,
                             'company_id': self.picking_id.company_id.id,
                             'state': 'confirmed',
+                            'x_change_bike_source_line_id': source_line.id,
                         })
-                    self.picking_id._shift_combo_accessories(move, move_qty_before, 1)
+                    self.picking_id._shift_combo_accessories(move, move_qty_before, 1, new_bike_move=new_move)
                     # Splitting a single unit's colour off a multi-unit line
                     # would need the underlying SO line split too (part of
                     # its quantity stays the old colour, part moves to the

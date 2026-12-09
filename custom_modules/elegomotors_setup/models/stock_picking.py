@@ -7,7 +7,7 @@ from urllib.parse import quote
 from markupsafe import Markup
 from odoo import Command, api, fields, models
 from odoo.exceptions import AccessError, UserError
-from odoo.tools import float_compare
+from odoo.tools import float_compare, format_amount
 
 _logger = logging.getLogger(__name__)
 
@@ -1291,11 +1291,31 @@ class StockPicking(models.Model):
         created (each combo-add is one bike line immediately followed by
         its own accessory lines, before the next bike's combo starts).
 
-        Returns an empty recordset if the bike move has no sale_line_id
-        (e.g. a manually added move, or sale_stock not fully wired) —
+        A bike unit split off by Change Bike has no SO line of its own; its
+        accessories are the moves explicitly tied to it through
+        x_combo_bike_move_id. Otherwise returns an empty recordset if the
+        bike move has no sale_line_id (e.g. a manually added move) —
         deliberately never guesses at a link that isn't really there.
         """
         self.ensure_one()
+        open_moves = self.move_ids.filtered(lambda m: m.state not in ('done', 'cancel'))
+        # A Change Bike unit split off a multi-bike line carries its own
+        # accessory moves, tied to it explicitly (x_combo_bike_move_id).
+        own = open_moves.filtered(lambda m: m.x_combo_bike_move_id == bike_move)
+        if not own and bike_move.x_change_bike_source_line_id:
+            # Odoo puts the unshipped part of a partly shipped move into a
+            # backorder as a NEW move, while the accessories split with it
+            # still point at the original (now done) bike move: they belong
+            # to this unit when that move was the same Change Bike unit
+            # (same colour, same original SO line).
+            own = open_moves.filtered(
+                lambda m: m.x_combo_bike_move_id
+                and m.x_combo_bike_move_id.state in ('done', 'cancel')
+                and m.x_combo_bike_move_id.product_id == bike_move.product_id
+                and m.x_combo_bike_move_id.x_change_bike_source_line_id
+                == bike_move.x_change_bike_source_line_id)
+        if own:
+            return own
         bike_sale_line = getattr(bike_move, 'sale_line_id', False)
         if not bike_sale_line:
             return self.env['stock.move']
@@ -1315,9 +1335,11 @@ class StockPicking(models.Model):
                 accessory_so_lines |= line
         if not accessory_so_lines:
             return self.env['stock.move']
-        return self.move_ids.filtered(
+        # Leave out accessories already handed to a split-off Change Bike
+        # unit: same SO line, but they ship with that other bike move.
+        return open_moves.filtered(
             lambda m: getattr(m, 'sale_line_id', False) in accessory_so_lines
-            and m.state not in ('done', 'cancel')
+            and not m.x_combo_bike_move_id
         )
 
     def _reduce_combo_accessories(self, bike_move, bike_qty_before, bike_units_removed):
@@ -1339,7 +1361,7 @@ class StockPicking(models.Model):
             reduction = per_bike_rate * bike_units_removed
             acc_move.product_uom_qty = max(0.0, acc_move.product_uom_qty - reduction)
 
-    def _shift_combo_accessories(self, original_bike_move, original_bike_qty_before, units_shifted):
+    def _shift_combo_accessories(self, original_bike_move, original_bike_qty_before, units_shifted, new_bike_move=None):
         """Change Bike's accessory-sync: when `units_shifted` units move off
         original_bike_move onto a different colour (a same-model swap, so
         the battery/charger spec doesn't change, only which move's demand
@@ -1367,15 +1389,26 @@ class StockPicking(models.Model):
             if shift_qty <= 0:
                 continue
             acc_move.product_uom_qty = max(0.0, acc_move.product_uom_qty - shift_qty)
-            target = self.move_ids.filtered(
-                lambda m: m.product_id == acc_move.product_id
-                and m.id != acc_move.id
-                and m.state not in ('done', 'cancel')
-            )[:1]
+            if new_bike_move:
+                # Only ever top up this same new bike's own accessory move
+                # for the same SO line — never another order line's move
+                # that happens to carry the same charger/cell product.
+                target = self.move_ids.filtered(
+                    lambda m: m.x_combo_bike_move_id == new_bike_move
+                    and m.product_id == acc_move.product_id
+                    and m.sale_line_id == acc_move.sale_line_id
+                    and m.state not in ('done', 'cancel')
+                )[:1]
+            else:
+                target = self.move_ids.filtered(
+                    lambda m: m.product_id == acc_move.product_id
+                    and m.id != acc_move.id
+                    and m.state not in ('done', 'cancel')
+                )[:1]
             if target:
                 target.product_uom_qty += shift_qty
             else:
-                self.env['stock.move'].create({
+                vals = {
                     'name': acc_move.product_id.display_name,
                     'picking_id': self.id,
                     'product_id': acc_move.product_id.id,
@@ -1386,7 +1419,22 @@ class StockPicking(models.Model):
                     'picking_type_id': self.picking_type_id.id,
                     'company_id': self.company_id.id,
                     'state': 'confirmed',
-                })
+                }
+                if new_bike_move:
+                    # Same product, same battery/charger SO line (and, for a
+                    # battery pack, the same kit component): the cells and
+                    # charger still belong to that order line, so they keep
+                    # counting towards its Delivered quantity.
+                    vals.update({
+                        'x_combo_bike_move_id': new_bike_move.id,
+                        'sale_line_id': acc_move.sale_line_id.id,
+                        'group_id': acc_move.group_id.id,
+                        'origin': acc_move.origin,
+                        'partner_id': acc_move.partner_id.id,
+                    })
+                    if 'bom_line_id' in acc_move._fields:
+                        vals['bom_line_id'] = acc_move.bom_line_id.id
+                self.env['stock.move'].create(vals)
 
     def _sync_combo_sale_line_product(self, bike_move, new_product_id):
         """Change Bike's Sales-Order-side sync, for the simple/common case:
@@ -1434,6 +1482,24 @@ class StockPicking(models.Model):
                 bike_move.id, bike_move.product_uom_qty,
             )
             return False
+        # Read fresh (Odoo declares it on 'state' only). Note sale_stock
+        # also makes it False as soon as the line has any delivery move,
+        # so on Odoo 18 this sync effectively never applies from a
+        # delivery; it is kept for the case Odoo allows it.
+        bike_sale_line.invalidate_recordset(['product_updatable'])
+        if not bike_sale_line.product_updatable:
+            # Odoo itself refuses a product change on this line: the order
+            # is locked (Lock Confirmed Sales), or part of the line is
+            # already delivered or invoiced under the old colour. Never
+            # unlock or force it here: leave the SO alone and let the
+            # caller flag it for Accounts, as before.
+            _logger.info(
+                'Change Bike SO-sync SKIPPED on %s: SO line %s is not '
+                'updatable (locked %s, delivered %s, invoiced %s).',
+                self.name, bike_sale_line.id, bike_sale_line.order_id.locked,
+                bike_sale_line.qty_delivered, bike_sale_line.qty_invoiced,
+            )
+            return False
         new_product = self.env['product.product'].browse(new_product_id)
         _logger.info(
             'Change Bike SO-sync APPLYING on %s: SO line %s swapping product '
@@ -1441,10 +1507,16 @@ class StockPicking(models.Model):
             self.name, bike_sale_line.id, bike_sale_line.product_id.display_name,
             new_product.display_name, bike_sale_line.price_unit,
         )
+        # price_unit, discount and taxes are computed from the product in
+        # Odoo 18; write them back in the same call so the agreed combo
+        # price stays exactly as it was.
         bike_sale_line.write({
             'product_id': new_product_id,
             'product_uom': new_product.uom_id.id,
             'name': new_product.display_name,
+            'price_unit': bike_sale_line.price_unit,
+            'discount': bike_sale_line.discount,
+            'tax_id': [Command.set(bike_sale_line.tax_id.ids)],
         })
         return True
 
@@ -1469,11 +1541,11 @@ class StockPicking(models.Model):
             body=Markup(
                 f'<b>Change Bike pricing review needed:</b> a unit on delivery '
                 f'<b>{self.name}</b> was changed to <b>{new_product.display_name}</b>, '
-                f'but the Sales Order line could not be safely auto-updated to '
-                f'match (its quantity covers more than just this delivery, or it '
-                f'has no linked order line). Please verify the invoice will bill '
-                f'the correct colour and combo pricing (including battery/'
-                f'charger) before invoicing this unit.'
+                f'but Odoo does not allow the Sales Order line itself to change '
+                f'colour once it has a delivery. When the delivery is validated a '
+                f'replacement line is added at the original line\'s agreed combo '
+                f'price (a further note will confirm it). Please verify the '
+                f'invoice before invoicing this unit.'
             ),
             message_type='comment',
             subtype_xmlid='mail.mt_comment',
@@ -1543,6 +1615,7 @@ class StockPicking(models.Model):
         the scanned lines (the rest go to a backorder) - so the flag must
         describe what shipped, not the pre-split demand. Not under sudo:
         the scan gate is skipped there, so validation proves no scan."""
+        self._link_change_bike_replacement_lines()
         res = super()._action_done()
         if self.env.su:
             return res
@@ -1553,6 +1626,133 @@ class StockPicking(models.Model):
             if picking._ego_shipped_bikes_all_serialised():
                 picking.x_bike_serials_scanned = True
         return res
+
+    def _link_change_bike_replacement_lines(self):
+        """Change Bike, on validation: give each changed bike that ships now
+        a Sales Order line at the price agreed for the bike it replaces.
+
+        Odoo (sale_stock) unlinks a delivery move from its SO line once its
+        product (colour) no longer matches, and on validation adds a new line
+        for it at the product's list price (or at the price of any other
+        line of that colour), so the agreed combo price was lost. Here, just
+        before Odoo would do that, the move is linked to a replacement line
+        carrying the original line's exact unit price, discount and taxes.
+
+        - Unlocked order: the move's ordered units also move from the
+          original line to the replacement line, so the two lines together
+          hold exactly the original quantity and value.
+        - Locked order (or the original line could not drop below what it
+          has delivered/invoiced): Odoo's lock is respected, the original
+          line keeps its ordered quantity and Accounts gets a note. Bikes
+          are invoiced on delivered quantity, so its undelivered unit is
+          never billed.
+
+        One replacement line per original line and colour: a later
+        backorder reuses it, so nothing is created or billed twice. Only
+        what is actually picked (scanned) in this validation counts, as
+        only that ships (Odoo puts the rest on the backorder): a reserved
+        but unscanned bike is not linked, no ordered unit moves and no note
+        is posted until it ships. When part of a move ships, the remainder
+        Odoo splits into the backorder keeps the replacement line, and its
+        ordered unit moves when it ships.
+
+        The agreed price is kept as a manually set price (Odoo 18:
+        technical_price_unit holds the price Odoo would compute, price_unit
+        the agreed one), so a later quantity edit does not reset it to the
+        list price.
+        """
+        SaleLine = self.env['sale.order.line'].with_context(skip_procurement=True)
+        for picking in self.filtered(lambda p: p.picking_type_code == 'outgoing' and p.sale_id):
+            order = picking.sale_id
+            for move in picking.move_ids.filtered(
+                lambda m: m.x_change_bike_source_line_id
+                and (not m.sale_line_id
+                     or m.sale_line_id.x_replaces_line_id == m.x_change_bike_source_line_id)
+                and m.state not in ('done', 'cancel')
+                and m.picked
+            ):
+                source = move.x_change_bike_source_line_id
+                if source.order_id != order:
+                    continue
+                shipped = move._get_picked_quantity()
+                if float_compare(shipped, 0, precision_rounding=move.product_uom.rounding) <= 0:
+                    continue
+                if move.product_id == source.product_id:
+                    # Changed back to the colour that was ordered.
+                    move.sale_line_id = source
+                    continue
+                qty = move.product_uom._compute_quantity(shipped, source.product_uom)
+                rounding = source.product_uom.rounding
+                floor = max(source.qty_delivered, source.qty_invoiced)
+                move_ordered = not order.locked and float_compare(
+                    source.product_uom_qty - qty, floor, precision_rounding=rounding) >= 0
+                replacement = move.sale_line_id or order.order_line.filtered(
+                    lambda l: l.x_replaces_line_id == source and l.product_id == move.product_id)[:1]
+                agreed = {
+                    'price_unit': source.price_unit,
+                    'discount': source.discount,
+                }
+                if not replacement:
+                    replacement = SaleLine.create(dict(agreed, **{
+                        'order_id': order.id,
+                        'product_id': move.product_id.id,
+                        'product_uom': source.product_uom.id,
+                        'product_uom_qty': qty if move_ordered else 0.0,
+                        'tax_id': [Command.set(source.tax_id.ids)],
+                        'technical_price_unit': self._change_bike_computed_price(
+                            order, move.product_id, source.product_uom, qty),
+                        'x_replaces_line_id': source.id,
+                        'sequence': max(order.order_line.mapped('sequence'), default=0) + 1,
+                    }))
+                elif move_ordered:
+                    replacement.write(dict(agreed, product_uom_qty=replacement.product_uom_qty + qty))
+                move.sale_line_id = replacement
+                if move_ordered:
+                    source.with_context(skip_procurement=True).write(dict(
+                        agreed,
+                        product_uom_qty=source.product_uom_qty - qty,
+                        x_change_bike_moved_qty=source.x_change_bike_moved_qty + qty,
+                    ))
+                picking._post_change_bike_replacement_note(source, replacement, qty, move_ordered)
+
+    def _change_bike_computed_price(self, order, product, uom, qty):
+        """The unit price Odoo itself would give this product on this order
+        (pricelist, fiscal position). Stored as the replacement line's
+        technical_price_unit so Odoo treats the agreed price as manually set
+        and keeps it when the ordered quantity is edited later."""
+        return self.env['sale.order.line']._ego_odoo_price(order, product, uom, qty)
+
+    def _post_change_bike_replacement_note(self, source, replacement, qty, moved):
+        self.ensure_one()
+        order = source.order_id
+        price = format_amount(self.env, source.price_unit, order.currency_id)
+        head = (
+            f'<b>Change Bike on {self.name}:</b> {qty:g} x {replacement.product_id.display_name} '
+            f'shipped in place of {source.product_id.display_name}. Replacement line added at the '
+            f'agreed price of the original line: {price} per unit, discount {source.discount:g}%, '
+            f'taxes {", ".join(source.tax_id.mapped("name")) or "none"}.'
+        )
+        if moved:
+            body = (
+                f'{head} {qty:g} ordered unit(s) moved from the original line (now ordered '
+                f'{source.product_uom_qty:g}) to the replacement line (now ordered '
+                f'{replacement.product_uom_qty:g}). The order total is unchanged.'
+            )
+        else:
+            reason = ('the order is locked' if order.locked else
+                      'the original line has already delivered/invoiced that many units')
+            body = (
+                f'<b>Accounts review needed:</b> {head} The ordered quantities were not changed '
+                f'because {reason}: the original line ({source.product_id.display_name}) still '
+                f'shows {source.product_uom_qty:g} ordered, including {qty:g} unit(s) that will '
+                f'never be delivered, and the replacement line shows 0 ordered. Bikes are invoiced '
+                f'on delivered quantity, so the undelivered unit(s) will not be invoiced. '
+                f'If the order is unlocked to correct the quantities, re-check the unit '
+                f'price of the original line afterwards: Odoo can reset it to the list '
+                f'price when its quantity is edited (the replacement line keeps its price).'
+            )
+        order.message_post(body=Markup(body), message_type='comment',
+                           subtype_xmlid='mail.mt_comment')
 
     def _scan_bike_unit(self, barcode):
         """Shared bike-serial scan matching/validation/assignment for an

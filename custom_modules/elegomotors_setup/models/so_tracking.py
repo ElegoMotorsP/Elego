@@ -433,5 +433,8 @@ class SaleOrderLineTracking(models.Model):
     def _trk_reportable(self):
         """Real product lines only — no section/note headers, no the
         down-payment pseudo-line sale_management adds on invoicing."""
-        return self.filtered(lambda l: not l.display_type and not l.is_downpayment and l.product_id)
+        return self.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+            and not (l.x_change_bike_moved_qty and not l.product_uom_qty
+                     and not l.qty_delivered and not l.qty_invoiced))
 

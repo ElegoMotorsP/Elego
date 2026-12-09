@@ -181,14 +181,21 @@ class BikeComboWizard(models.TransientModel):
             )
 
         SOL = self.env['sale.order.line']
+        order = self.order_id
+        # Every combo line carries its agreed price (the bike: the combo
+        # price; pack and charger: 0) plus, as technical_price_unit, the price
+        # Odoo would compute itself. Odoo 18 then treats the agreed price as
+        # set by hand and keeps it when the quantity is edited, instead of
+        # resetting it to the list price.
         # Bike line: carries the full combo price; 5% GST comes from the
         # bike product's default taxes (fiscal position still remaps
         # intra/inter-state automatically).
         SOL.create({
-            'order_id': self.order_id.id,
+            'order_id': order.id,
             'product_id': variant.id,
             'product_uom_qty': self.qty,
             'price_unit': row._price_ex_gst(),
+            'technical_price_unit': SOL._ego_odoo_price(order, variant, variant.uom_id, self.qty),
         })
         included_note = ' (Included in bike combo — price & GST in bike line)'
         if self.battery_tmpl_id:
@@ -198,6 +205,8 @@ class BikeComboWizard(models.TransientModel):
                 'product_id': battery_variant.id,
                 'product_uom_qty': self.qty,
                 'price_unit': 0.0,
+                'technical_price_unit': SOL._ego_odoo_price(
+                    order, battery_variant, battery_variant.uom_id, self.qty),
                 'tax_id': [(6, 0, [])],
                 'name': battery_variant.display_name + included_note,
                 'x_is_combo_item': True,
@@ -208,6 +217,8 @@ class BikeComboWizard(models.TransientModel):
                 'product_id': self.charger_product_id.id,
                 'product_uom_qty': self.qty,
                 'price_unit': 0.0,
+                'technical_price_unit': SOL._ego_odoo_price(
+                    order, self.charger_product_id, self.charger_product_id.uom_id, self.qty),
                 'tax_id': [(6, 0, [])],
                 'name': self.charger_product_id.display_name + included_note,
                 'x_is_combo_item': True,
@@ -224,11 +235,70 @@ class SaleOrderLineCombo(models.Model):
     x_is_combo_item = fields.Boolean(
         string='Included In Combo', default=False, copy=False,
     )
+    # Change Bike: the replacement line (new colour) points at the line the
+    # bike was ordered on; that line counts the ordered units moved off it.
+    x_replaces_line_id = fields.Many2one(
+        'sale.order.line', string='Replaces Line (Change Bike)',
+        readonly=True, copy=False, index='btree_not_null', ondelete='set null',
+    )
+    x_change_bike_moved_qty = fields.Float(
+        string='Moved By Change Bike', readonly=True, copy=False,
+        digits='Product Unit of Measure',
+        help='Ordered units moved to a replacement line because the bike '
+             'was changed to another colour on the delivery.',
+    )
 
     def _prepare_invoice_line(self, **optional_values):
         vals = super()._prepare_invoice_line(**optional_values)
         vals['x_is_combo_item'] = self.x_is_combo_item
         return vals
+
+    @api.model
+    def _ego_odoo_price(self, order, product, uom, qty):
+        """The unit price Odoo itself would give this product on this order
+        (pricelist, fiscal position). Stored as technical_price_unit next to
+        an agreed price so Odoo 18 treats the agreed price as set by hand and
+        keeps it when the quantity is edited."""
+        probe = self.new({
+            'order_id': order.id,
+            'product_id': product.id,
+            'product_uom': uom.id,
+            'product_uom_qty': qty or 1.0,
+        })
+        return probe.price_unit
+
+    @api.model
+    def _ego_protect_agreed_prices(self):
+        """One-time fix for combo lines created before the agreed price was
+        marked as set by hand: on open orders (quotation or confirmed) not yet
+        invoiced, give every bike and combo pack/charger line whose agreed
+        price differs from Odoo's own price that own price as
+        technical_price_unit. Only that hidden field changes; price, discount,
+        taxes, quantities and invoices are untouched. Returns the line ids."""
+        self.env.flush_all()
+        self.env.cr.execute("""
+            SELECT l.id
+              FROM sale_order_line l
+              JOIN sale_order o ON o.id = l.order_id
+              JOIN product_product p ON p.id = l.product_id
+              JOIN product_template t ON t.id = p.product_tmpl_id
+             WHERE o.state IN ('draft', 'sent', 'sale')
+               AND l.display_type IS NULL
+               AND COALESCE(l.qty_invoiced, 0) = 0
+               AND (t.x_is_ego_bike OR l.x_is_combo_item)
+               AND COALESCE(l.technical_price_unit, 0) = l.price_unit
+        """)
+        fixed = []
+        for line in self.browse([r[0] for r in self.env.cr.fetchall()]):
+            own = self._ego_odoo_price(line.order_id, line.product_id, line.product_uom,
+                                       line.product_uom_qty)
+            if line.currency_id.compare_amounts(own, line.price_unit):
+                self.env.cr.execute(
+                    'UPDATE sale_order_line SET technical_price_unit = %s WHERE id = %s',
+                    [own, line.id])
+                fixed.append(line.id)
+        self.invalidate_model(['technical_price_unit'])
+        return fixed
 
 
 class AccountMoveLineCombo(models.Model):
