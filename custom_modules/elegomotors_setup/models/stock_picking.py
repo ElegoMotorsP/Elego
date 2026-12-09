@@ -1302,6 +1302,18 @@ class StockPicking(models.Model):
         # A Change Bike unit split off a multi-bike line carries its own
         # accessory moves, tied to it explicitly (x_combo_bike_move_id).
         own = open_moves.filtered(lambda m: m.x_combo_bike_move_id == bike_move)
+        if not own and bike_move.x_change_bike_source_line_id:
+            # Odoo puts the unshipped part of a partly shipped move into a
+            # backorder as a NEW move, while the accessories split with it
+            # still point at the original (now done) bike move: they belong
+            # to this unit when that move was the same Change Bike unit
+            # (same colour, same original SO line).
+            own = open_moves.filtered(
+                lambda m: m.x_combo_bike_move_id
+                and m.x_combo_bike_move_id.state in ('done', 'cancel')
+                and m.x_combo_bike_move_id.product_id == bike_move.product_id
+                and m.x_combo_bike_move_id.x_change_bike_source_line_id
+                == bike_move.x_change_bike_source_line_id)
         if own:
             return own
         bike_sale_line = getattr(bike_move, 'sale_line_id', False)
