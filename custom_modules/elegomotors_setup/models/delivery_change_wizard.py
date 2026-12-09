@@ -227,6 +227,14 @@ class DeliveryChangeWizard(models.TransientModel):
                     synced = self.picking_id._sync_combo_sale_line_product(
                         move, line.new_product_id.id
                     )
+                    if not synced:
+                        # The move is about to lose its SO link (see above).
+                        # Tie its battery/charger moves to it first, while
+                        # the link still finds them, so they keep shipping
+                        # with this bike (they keep their own SO lines).
+                        accessories = self.picking_id._combo_accessory_moves(move)
+                        accessories.filtered(lambda m: not m.x_combo_bike_move_id).write(
+                            {'x_combo_bike_move_id': move.id})
                     move.write({
                         'product_id': line.new_product_id.id,
                         'product_uom': line.new_product_id.uom_id.id,

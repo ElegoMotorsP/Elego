@@ -1470,13 +1470,16 @@ class StockPicking(models.Model):
                 bike_move.id, bike_move.product_uom_qty,
             )
             return False
-        if bike_sale_line.qty_delivered or bike_sale_line.qty_invoiced:
-            # Part of this line already shipped or billed under the old
-            # colour: renaming it would rewrite that history too.
+        if not bike_sale_line.product_updatable:
+            # Odoo itself refuses a product change on this line: the order
+            # is locked (Lock Confirmed Sales), or part of the line is
+            # already delivered or invoiced under the old colour. Never
+            # unlock or force it here: leave the SO alone and let the
+            # caller flag it for Accounts, as before.
             _logger.info(
-                'Change Bike SO-sync SKIPPED on %s: SO line %s already has '
-                'delivered %s / invoiced %s.',
-                self.name, bike_sale_line.id,
+                'Change Bike SO-sync SKIPPED on %s: SO line %s is not '
+                'updatable (locked %s, delivered %s, invoiced %s).',
+                self.name, bike_sale_line.id, bike_sale_line.order_id.locked,
                 bike_sale_line.qty_delivered, bike_sale_line.qty_invoiced,
             )
             return False

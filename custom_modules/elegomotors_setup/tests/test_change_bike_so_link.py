@@ -147,8 +147,9 @@ class TestChangeBikeSoLink(TransactionCase):
 
     # -- single-bike combo line: colour swapped in place ------------------
 
-    def test_single_bike_scanned_then_changed_keeps_so_link(self):
+    def test_unlocked_order_scanned_then_changed_keeps_so_link(self):
         order, delivery = self._order([(self.red, 1)])
+        order.action_unlock()
         bike_line = self._line(order, self.red)
         tax_before = bike_line.tax_id
         self._scan(delivery, self.lots[self.red][0])
@@ -180,15 +181,23 @@ class TestChangeBikeSoLink(TransactionCase):
         self.assertAlmostEqual(bike_inv.price_unit, PRICE, places=2)
         self.assertFalse(invoice.invoice_line_ids.filtered(lambda l: l.product_id == self.red))
 
-    def test_single_bike_changed_before_scan_keeps_so_link(self):
+    def test_locked_order_is_left_alone_but_accessories_still_ship(self):
+        """Lock Confirmed Sales: Odoo refuses any product change on the SO
+        line, so it is never forced. The SO keeps the old colour and is
+        flagged for Accounts (as before); the battery and charger now still
+        ship with the bike and count as delivered."""
         order, delivery = self._order([(self.red, 1)])
+        order.action_lock()
+        bike_line = self._line(order, self.red)
         self._change_colour(delivery, self.red, self.black, scanned=False)
-        bike_line = self._line(order, self.black)
-        self.assertEqual(delivery.move_ids.filtered(lambda m: m.product_id == self.black).sale_line_id, bike_line)
+        self.assertEqual(bike_line.product_id, self.red, 'locked SO line untouched')
+        self.assertAlmostEqual(bike_line.price_unit, PRICE, places=2)
+        self.assertTrue(self._review_notes(order), 'Accounts asked to review')
+
         self._scan(delivery, self.lots[self.black][1])
-        self.assertFalse(self._validate(delivery))
-        self.assertAlmostEqual(bike_line.qty_delivered, 1)
+        self.assertFalse(self._validate(delivery), 'no backorder for battery/charger')
         self.assertAlmostEqual(self._line(order, self.pack).qty_delivered, 1)
+        self.assertAlmostEqual(self._line(order, self.charger).qty_delivered, 1)
 
     # -- multi-bike combo line: one unit split off ------------------------
 
