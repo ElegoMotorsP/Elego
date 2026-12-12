@@ -147,10 +147,15 @@ class TestPartialScanAccessories(TransactionCase):
         order, delivery = self._order(2)
         self._scan(delivery, self.lots[0])
         for move in delivery.move_ids:
-            if move.product_id != self.bike:
+            if move.product_id == self.bike:
+                # Odoo reserved a serial for BOTH bikes; ship only the scanned one.
+                scanned = move.move_line_ids.filtered(lambda ml: ml.qty_done > 0)
+                (move.move_line_ids - scanned).unlink()
+            else:
                 move.quantity = 0.0
             move.picked = True
         delivery._action_done()
+        self.assertAlmostEqual(self._line(order, self.bike).qty_delivered, 1.0, msg='one bike shipped, not both')
         self.assertAlmostEqual(self._line(order, self.pack).qty_delivered, 0.0)
         self.assertAlmostEqual(self._open_qty(order, self.cell), 10.0)
         return order
