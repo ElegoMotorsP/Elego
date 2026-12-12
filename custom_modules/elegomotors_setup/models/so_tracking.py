@@ -401,6 +401,7 @@ class SaleOrderLineTracking(models.Model):
     @api.depends(
         'order_id.state', 'order_id.pending_approval', 'order_id.rejection_reason',
         'product_uom_qty', 'qty_delivered', 'qty_invoiced', 'display_type',
+        'x_ego_settled_qty',
     )
     def _compute_x_trk_stage(self):
         for line in self:
@@ -419,13 +420,15 @@ class SaleOrderLineTracking(models.Model):
                 continue
             # order.state in ('sale', 'done'), approved
             rounding = line.product_uom.rounding or 0.01
+            # Free kit units settled without an invoice count as invoiced.
+            invoiced = line.qty_invoiced + line.x_ego_settled_qty
             if float_is_zero(line.qty_delivered, precision_rounding=rounding):
                 line.x_trk_stage = 'dispatch_pending'
             elif float_compare(line.qty_delivered, line.product_uom_qty, precision_rounding=rounding) < 0:
                 line.x_trk_stage = 'partial_dispatch'
-            elif float_is_zero(line.qty_invoiced, precision_rounding=rounding):
+            elif float_is_zero(invoiced, precision_rounding=rounding):
                 line.x_trk_stage = 'invoice_pending'
-            elif float_compare(line.qty_invoiced, line.qty_delivered, precision_rounding=rounding) < 0:
+            elif float_compare(invoiced, line.qty_delivered, precision_rounding=rounding) < 0:
                 line.x_trk_stage = 'partial_invoice'
             else:
                 line.x_trk_stage = 'completed'

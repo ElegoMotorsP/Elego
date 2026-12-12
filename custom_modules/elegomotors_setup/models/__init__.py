@@ -36,6 +36,7 @@ from . import po_tracking
 from . import po_tracking_export
 from . import so_tracking
 from . import so_tracking_export
+from . import kit_catch_up
 from . import mo_tracking
 from . import mo_tracking_export
 from . import ckd_kit

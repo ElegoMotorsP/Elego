@@ -33,7 +33,7 @@ class TestKitSaleDelivered(TransactionCase):
         })
 
     @classmethod
-    def _pack(cls, name, policy):
+    def _pack(cls, name, policy, cells=5):
         pack = cls.env['product.product'].create({
             'name': name, 'type': 'consu', 'is_storable': True,
             'sale_ok': True, 'invoice_policy': policy, 'list_price': 0.0,
@@ -42,7 +42,7 @@ class TestKitSaleDelivered(TransactionCase):
             'product_tmpl_id': pack.product_tmpl_id.id,
             'product_qty': 1.0,
             'type': 'phantom',
-            'bom_line_ids': [Command.create({'product_id': cls.cell.id, 'product_qty': 5.0})],
+            'bom_line_ids': [Command.create({'product_id': cls.cell.id, 'product_qty': cells})],
         })
         return pack
 
@@ -136,6 +136,64 @@ class TestKitSaleDelivered(TransactionCase):
     def test_order_policy_pack_is_invoiced_at_zero(self):
         before = self._invoice_combo(self.pack_order)
         self.assertEqual(before, 'to invoice', 'ordered-qty pack is invoiceable as soon as confirmed')
+
+    # -- Orders shipped before kits were counted ------------------------
+
+    def _shipped_before_kit_count(self, pack, cells, packs=2):
+        """A combo delivered and invoiced while Delivered stayed 0 for kits."""
+        order = self._confirmed_order(pack, packs=packs, bikes=packs)
+        self._deliver(order, {self.cell: cells * packs, self.bike: packs})
+        line = self._line(order, pack)
+        self.env.flush_all()
+        self.env.cr.execute(
+            "UPDATE sale_order_line SET qty_delivered = 0, qty_to_invoice = "
+            "CASE WHEN id = %s AND %s THEN 0 ELSE qty_to_invoice END, "
+            "invoice_status = CASE WHEN id = %s AND %s THEN 'no' ELSE invoice_status END "
+            "WHERE id = %s",
+            (line.id, pack.invoice_policy == 'delivery',
+             line.id, pack.invoice_policy == 'delivery', line.id))
+        self.env.invalidate_all()
+        invoice = order._create_invoices()
+        invoice.action_post()
+        return order, line
+
+    def test_catch_up_completes_invoiced_orders_for_every_pack_size(self):
+        for cells in (4, 5, 6, 10):
+            pack = self._pack('ZZ Test Pack %s cells' % cells, 'delivery', cells=cells)
+            order, line = self._shipped_before_kit_count(pack, cells)
+            self.assertAlmostEqual(line.qty_delivered, 0.0)
+            self.assertNotEqual(order.x_trk_stage, 'completed')
+
+            self.env['sale.order.line']._ego_catch_up_kit_lines()
+
+            self.assertAlmostEqual(line.qty_delivered, 2.0, msg=cells)
+            self.assertAlmostEqual(line.qty_invoiced, 0.0, msg='posted invoice untouched')
+            self.assertAlmostEqual(line.qty_to_invoice, 0.0, msg=cells)
+            self.assertEqual(line.invoice_status, 'invoiced')
+            self.assertEqual(order.invoice_status, 'invoiced')
+            self.assertEqual(order.x_trk_stage, 'completed')
+            self.assertEqual(len(order.invoice_ids), 1)
+
+    def test_catch_up_keeps_an_uninvoiced_order_waiting_for_its_invoice(self):
+        order = self._confirmed_order(self.pack_delivery, packs=2, bikes=2)
+        self._deliver(order, {self.cell: 10.0, self.bike: 2.0})
+        self.env['sale.order.line']._ego_catch_up_kit_lines()
+        line = self._line(order, self.pack_delivery)
+        self.assertAlmostEqual(line.x_ego_settled_qty, 0.0)
+        self.assertEqual(line.invoice_status, 'to invoice')
+
+    def test_new_delivery_needs_no_catch_up(self):
+        """Guard against the fault returning: a kit counts by itself."""
+        self.assertEqual(
+            self.env['ir.module.module'].sudo().search([('name', '=', 'sale_mrp')]).state,
+            'installed')
+        for cells in (4, 5, 6, 10):
+            pack = self._pack('ZZ Test New Pack %s cells' % cells, 'delivery', cells=cells)
+            order = self._confirmed_order(pack, packs=2, bikes=2)
+            self._deliver(order, {self.cell: cells * 2, self.bike: 2.0})
+            self.assertAlmostEqual(self._line(order, pack).qty_delivered, 2.0, msg=cells)
+            order._create_invoices().action_post()
+            self.assertEqual(order.x_trk_stage, 'completed')
 
     # -- No duplicate cell moves on confirmed orders --------------------
 
