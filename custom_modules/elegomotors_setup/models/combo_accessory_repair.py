@@ -100,18 +100,27 @@ class StockPickingAccessoryRepair(models.Model):
         if not apply:
             return rows
 
-        # Only these moves are completed (the unshipped part of each stays in
-        # the same delivery as a new move). The delivery itself is NOT
-        # validated: its other moves are untouched, and no "your order has
-        # been shipped" message goes to the customer again.
+        # Only these moves are completed. The unshipped part of a move is split
+        # off first and stays in the SAME delivery, and the completion runs with
+        # cancel_backorder so Odoo neither cancels that part nor opens a new
+        # delivery: the delivery's other moves are untouched, it stays open
+        # under its own number, and no "your order has been shipped" message
+        # goes to the customer again.
         lines = self.env['sale.order.line']
         moves = self.env['stock.move']
         for r in rows:
-            r['move'].quantity = r['qty']
-            r['move'].picked = True
-            moves |= r['move']
+            move = r['move']
+            rest = move.product_uom_qty - r['qty']
+            if float_compare(rest, 0.0, precision_digits=3) > 0:
+                vals = move._split(move.product_uom._compute_quantity(rest, move.product_id.uom_id))
+                self.env['stock.move'].create(vals).with_context(
+                    bypass_entire_pack=True, bypass_procurement_creation=True,
+                )._action_confirm(merge=False)
+            move.quantity = r['qty']
+            move.picked = True
+            moves |= move
             lines |= r['line']
-        moves._action_done()
+        moves._action_done(cancel_backorder=True)
         self.env.flush_all()
         settled = lines.filtered(lambda l: l._ego_is_settleable())
         for line in settled:

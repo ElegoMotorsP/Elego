@@ -170,14 +170,20 @@ class TestPartialScanAccessories(TransactionCase):
 
     def test_repair_ships_only_the_cells_of_the_bikes_already_shipped(self):
         order = self._stuck_order()
+        pickings_before = order.picking_ids
+        open_before = order.picking_ids.filtered(lambda p: p.state not in ('done', 'cancel'))
         self.env['stock.picking']._ego_ship_accessories_of_shipped_bikes(apply=True)
         self.assertAlmostEqual(self._line(order, self.pack).qty_delivered, 1.0)
         self.assertAlmostEqual(self._line(order, self.charger).qty_delivered, 1.0)
         self.assertAlmostEqual(self._open_qty(order, self.cell), 5.0, msg='the unshipped bike keeps its 5')
         self.assertAlmostEqual(self._open_qty(order, self.charger), 1.0)
         self.assertAlmostEqual(self._open_qty(order, self.bike), 1.0)
-        open_delivery = order.picking_ids.filtered(lambda p: p.state not in ('done', 'cancel'))
-        self.assertEqual(len(open_delivery), 1, 'the delivery stays open, no new one, none validated')
+        # the same delivery stays open under its own number: nothing validated,
+        # no new delivery, so no second "shipped" message to the customer
+        self.assertEqual(order.picking_ids, pickings_before, 'no new delivery')
+        self.assertEqual(
+            order.picking_ids.filtered(lambda p: p.state not in ('done', 'cancel')), open_before)
+        self.assertNotEqual(open_before.state, 'done')
         # a second run finds nothing more to do for this order
         rows = self.env['stock.picking']._ego_ship_accessories_of_shipped_bikes()
         self.assertFalse([r for r in rows if r['order'] == order.name])
