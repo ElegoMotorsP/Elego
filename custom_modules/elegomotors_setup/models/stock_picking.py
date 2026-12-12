@@ -1024,43 +1024,13 @@ class StockPicking(models.Model):
         #     (confirmed live on EGO/OUT/00469 -> EGO/OUT/00470). Per-move
         #     scoping means a partial shipment ships each scanned bike's own
         #     battery/charger with it; only the unscanned bikes' components
-        #     correctly fall through to the backorder. Serial/lot-tracked
+        #     correctly fall through to the backorder. On a line of several
+        #     bikes with only some scanned, the accessories ship in the same
+        #     proportion (_ego_complete_combo_accessories). Serial/lot-tracked
         #     components are left alone — none exist among today's
         #     battery/charger kit parts, and forcing a lot choice isn't safe
         #     to guess.
-        bike_tmpls_for_kit = self.env['mrp.production']._get_ego_templates()
-        MoveLine = self.env['stock.move.line']
-        for picking in self:
-            if picking.picking_type_code != 'outgoing':
-                continue
-            for bike_move in picking.move_ids.filtered(
-                lambda m: m.product_id.product_tmpl_id in bike_tmpls_for_kit
-                and m.state not in ('done', 'cancel')
-            ):
-                demand = max(1, int(bike_move.product_uom_qty))
-                scanned = len(bike_move.move_line_ids.filtered(lambda ml: ml.qty_done > 0))
-                if scanned < demand:
-                    # This bike itself isn't (fully) scanned/available —
-                    # its own components stay untouched for the backorder.
-                    continue
-                for move in picking._combo_accessory_moves(bike_move):
-                    if move.product_id.tracking != 'none':
-                        continue
-                    remaining = move.product_uom_qty - sum(move.move_line_ids.mapped('qty_done'))
-                    if remaining <= 0.0001:
-                        continue
-                    if move.move_line_ids:
-                        move.move_line_ids[0].qty_done += remaining
-                    else:
-                        MoveLine.create({
-                            'move_id': move.id,
-                            'picking_id': picking.id,
-                            'product_id': move.product_id.id,
-                            'product_uom_id': move.product_uom.id,
-                            'qty_done': remaining,
-                            'location_id': move.location_id.id,
-                            'location_dest_id': move.location_dest_id.id,
-                        })
+        self._ego_complete_combo_accessories()
 
         # A QC-approved receipt posts exactly what QC passed. Approve QC trims
         # the lines to that quantity, but the move then waits partially
@@ -1278,6 +1248,58 @@ class StockPicking(models.Model):
             'views': [[False, 'form']],
             'target': 'new',
         }
+
+    def _ego_complete_combo_accessories(self):
+        """Ship each scanned bike's battery/charger with it.
+
+        For every bike move with at least one unit scanned, the combo
+        accessories tied to it (battery cells, charger) are completed in the
+        same proportion: all of them when every unit is scanned, and for a
+        line of several bikes with only some scanned, that share of them (one
+        bike of two ships its own 5 cells and 1 charger; the rest stays in the
+        backorder with the unscanned bike). Before, a line was completed only
+        when EVERY unit on it was scanned, so one bike of two left all of its
+        accessories behind (EGO-SO-00493, 00495, ...). Quantities are whole
+        units. Serial/lot-tracked accessories are left alone — none exist
+        among today's battery/charger kit parts, and forcing a lot choice isn't
+        safe to guess."""
+        bike_tmpls = self.env['mrp.production']._get_ego_templates()
+        MoveLine = self.env['stock.move.line']
+        for picking in self:
+            if picking.picking_type_code != 'outgoing':
+                continue
+            for bike_move in picking.move_ids.filtered(
+                lambda m: m.product_id.product_tmpl_id in bike_tmpls
+                and m.state not in ('done', 'cancel')
+            ):
+                demand = max(1, int(bike_move.product_uom_qty))
+                scanned = len(bike_move.move_line_ids.filtered(lambda ml: ml.qty_done > 0))
+                if not scanned:
+                    # Nothing of this bike is scanned: its own components stay
+                    # untouched for the backorder.
+                    continue
+                share = min(scanned, demand) / demand
+                for move in picking._combo_accessory_moves(bike_move):
+                    if move.product_id.tracking != 'none':
+                        continue
+                    target = move.product_uom_qty * share
+                    if share < 1.0:
+                        target = math.floor(target + 1e-6)
+                    remaining = target - sum(move.move_line_ids.mapped('qty_done'))
+                    if remaining <= 0.0001:
+                        continue
+                    if move.move_line_ids:
+                        move.move_line_ids[0].qty_done += remaining
+                    else:
+                        MoveLine.create({
+                            'move_id': move.id,
+                            'picking_id': picking.id,
+                            'product_id': move.product_id.id,
+                            'product_uom_id': move.product_uom.id,
+                            'qty_done': remaining,
+                            'location_id': move.location_id.id,
+                            'location_dest_id': move.location_dest_id.id,
+                        })
 
     def _combo_accessory_moves(self, bike_move):
         """The stock.move(s) on this picking representing the battery/
